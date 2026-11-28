@@ -5,6 +5,8 @@ mod cursor;
 #[cfg(target_os = "macos")]
 mod input;
 #[cfg(target_os = "macos")]
+mod mode;
+#[cfg(target_os = "macos")]
 mod pasteboard;
 
 #[cfg(target_os = "macos")]
@@ -35,19 +37,28 @@ fn main() -> anyhow::Result<()> {
             }
         });
 
-        let capture = Capture::start(tx.clone())?;
-        let mut injector = Injector::new(capture.size())?;
-        let _cursor = cursor::watch(tx.clone(), injector.pixels_per_point());
-        let _watch = pasteboard.watch(tx);
+        let _watch = pasteboard.watch(tx.clone());
         let mut reader = BufReader::new(stream);
 
+        // A new display mode needs a new capture, encoder and pointer scale.
         loop {
-            match FromClient::read(&mut reader) {
-                Ok(FromClient::Clipboard(text)) => pasteboard.set(&text),
-                Ok(FromClient::Keyframe) => capture.keyframe(),
-                Ok(event) => injector.inject(&event),
-                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
-                Err(e) => return Err(e.into()),
+            let capture = Capture::start(tx.clone())?;
+            let mut injector = Injector::new(capture.size())?;
+            let _cursor = cursor::watch(tx.clone(), injector.pixels_per_point());
+
+            loop {
+                match FromClient::read(&mut reader) {
+                    Ok(FromClient::Clipboard(text)) => pasteboard.set(&text),
+                    Ok(FromClient::Keyframe) => capture.keyframe(),
+                    Ok(FromClient::Resize { width, height }) => match mode::fit(width, height) {
+                        Ok(true) => break,
+                        Ok(false) => {},
+                        Err(e) => eprintln!("loophole-agent: {e:#}"),
+                    },
+                    Ok(event) => injector.inject(&event),
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
+                    Err(e) => return Err(e.into()),
+                }
             }
         }
     }

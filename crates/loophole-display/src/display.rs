@@ -171,6 +171,24 @@ impl Display {
         }
     }
 
+    /// Asks the guest to fit its desktop to `width` by `height` pixels.
+    pub fn resize(&self, width: u32, height: u32) -> impl Future<Output = Result<()>> + 'static {
+        let (console, sent) = match &self.backend {
+            Backend::Qemu { console, .. } => (Some(console.clone()), Ok(())),
+            Backend::Agent(connection) => (None, connection.resize(width, height)),
+        };
+
+        async move {
+            sent?;
+
+            if let Some(console) = console {
+                console.set_ui_info(0, 0, 0, 0, width, height).await?;
+            }
+
+            Ok(())
+        }
+    }
+
     pub fn console(&self) -> Option<&ConsoleProxy<'static>> {
         match &self.backend {
             Backend::Qemu { console, .. } => Some(console),
