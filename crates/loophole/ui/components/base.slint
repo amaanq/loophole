@@ -172,7 +172,7 @@ export component StatusDot inherits Rectangle {
     border-radius: 4px;
     background: root.state == "running" ? Theme.ok
         : root.state == "paused" ? Theme.warn
-        : root.state == "starting" ? Theme.info
+        : root.state == "starting" || root.state == "remote" ? Theme.info
         : Theme.subtle;
 }
 

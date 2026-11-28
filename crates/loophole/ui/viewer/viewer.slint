@@ -2,6 +2,7 @@ import { Theme } from "../theme.slint";
 import { VmItem } from "../state.slint";
 import { Header } from "header.slint";
 import { Screen } from "screen.slint";
+import { Sidebar } from "sidebar.slint";
 import { StatusBar } from "../components/index.slint";
 
 export component ViewerWindow inherits Window {
@@ -9,6 +10,7 @@ export component ViewerWindow inherits Window {
     in property <bool> fullscreen;
     in property <string> vm-name;
     in property <VmItem> vm;
+    in property <[VmItem]> vms;
     in property <bool> driver-disc-available;
     in property <string> message;
 
@@ -37,6 +39,7 @@ export component ViewerWindow inherits Window {
     callback settings();
     callback toggle-fullscreen();
     callback screen-geometry(length, length, length, length);
+    callback select(string);
 
     title: root.vm-name != "" ? root.vm-name + " – loophole" : "loophole";
     background: Theme.bg;
@@ -48,45 +51,53 @@ export component ViewerWindow inherits Window {
 
     property <bool> chrome: root.controls && !root.fullscreen;
 
-    VerticalLayout {
-        if root.chrome: Header {
-            vm: root.vm;
-            driver-disc-available: root.driver-disc-available;
-            start => { root.start(); }
-            pause => { root.pause(); }
-            resume => { root.resume(); }
-            ctrl-alt-del => { root.ctrl-alt-del(); }
-            reset => { root.reset(); }
-            shutdown => { root.shutdown(); }
-            force-off => { root.force-off(); }
-            eject-install-media => { root.eject-install-media(); }
-            set-driver-disc(on) => { root.set-driver-disc(on); }
-            fullscreen => { root.toggle-fullscreen(); }
-            settings => { root.settings(); }
+    HorizontalLayout {
+        if root.chrome: Sidebar {
+            vms: root.vms;
+            current: root.vm.name;
+            select(name) => { root.select(name); }
         }
 
-        Screen {
-            vertical-stretch: 1;
-            frame: root.frame;
-            cursor: root.cursor;
-            cursor-visible: root.cursor-visible;
-            cursor-x: root.cursor-x;
-            cursor-y: root.cursor-y;
-            cursor-w: root.cursor-w;
-            cursor-h: root.cursor-h;
-            placeholder: root.placeholder;
-            host-cursor: root.host-cursor;
-            geometry(x, y, w, h) => { root.screen-geometry(x, y, w, h); }
-        }
+        VerticalLayout {
+            if root.chrome: Header {
+                vm: root.vm;
+                driver-disc-available: root.driver-disc-available;
+                start => { root.start(); }
+                pause => { root.pause(); }
+                resume => { root.resume(); }
+                ctrl-alt-del => { root.ctrl-alt-del(); }
+                reset => { root.reset(); }
+                shutdown => { root.shutdown(); }
+                force-off => { root.force-off(); }
+                eject-install-media => { root.eject-install-media(); }
+                set-driver-disc(on) => { root.set-driver-disc(on); }
+                fullscreen => { root.toggle-fullscreen(); }
+                settings => { root.settings(); }
+            }
 
-        if root.chrome && (root.hint != "" || root.message != ""): StatusBar {
-            message: root.message;
-            hint: root.hint;
+            Screen {
+                vertical-stretch: 1;
+                frame: root.frame;
+                cursor: root.cursor;
+                cursor-visible: root.cursor-visible;
+                cursor-x: root.cursor-x;
+                cursor-y: root.cursor-y;
+                cursor-w: root.cursor-w;
+                cursor-h: root.cursor-h;
+                placeholder: root.placeholder;
+                host-cursor: root.host-cursor;
+                geometry(x, y, w, h) => { root.screen-geometry(x, y, w, h); }
+            }
+
+            if root.chrome && (root.hint != "" || root.message != ""): StatusBar {
+                message: root.message;
+                hint: root.hint;
+            }
         }
     }
 
     if root.stats-visible: Rectangle {
-        x: 12px;
+        x: root.chrome ? 192px : 12px;
         y: root.chrome ? Theme.header-h + 12px : 12px;
         width: stats-text.preferred-width + 20px;
         height: stats-text.preferred-height + 14px;

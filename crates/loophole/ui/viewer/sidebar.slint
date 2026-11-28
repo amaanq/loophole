@@ -1,0 +1,58 @@
+import { Theme } from "../theme.slint";
+import { VmItem } from "../state.slint";
+import { StatusDot } from "../components/index.slint";
+
+export component Sidebar inherits Rectangle {
+    in property <[VmItem]> vms;
+    in property <string> current;
+    callback select(string);
+
+    width: 180px;
+    background: Theme.bg;
+    Rectangle {
+        x: parent.width - 1px;
+        width: 1px;
+        background: Theme.border;
+    }
+
+    VerticalLayout {
+        alignment: start;
+        padding: Theme.space-2;
+        spacing: 2px;
+
+        for vm in root.vms: Rectangle {
+            height: 34px;
+            border-radius: Theme.radius-md;
+            background: vm.name == root.current ? Theme.light : touch.has-hover ? Theme.hover : transparent;
+            accessible-role: list-item;
+            accessible-label: vm.name;
+            accessible-item-selectable: true;
+            accessible-item-selected: vm.name == root.current;
+
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 10px;
+                VerticalLayout {
+                    alignment: center;
+                    StatusDot {
+                        state: vm.state;
+                    }
+                }
+                Text {
+                    text: vm.name;
+                    color: Theme.fg;
+                    font-size: Theme.font-md;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    horizontal-stretch: 1;
+                }
+            }
+
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.select(vm.name); }
+            }
+        }
+    }
+}
