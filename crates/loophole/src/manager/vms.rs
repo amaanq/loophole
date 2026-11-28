@@ -22,8 +22,21 @@ fn monitor(
         let _ = updates.send_blocking((name.clone(), u));
     };
 
-    let Ok(mut qmp) = Qmp::connect(&RunPaths::new(&name).control()) else {
-        return send(Update::State(State::Stopped));
+    // QEMU serves one control client at a time, so another loophole may hold it.
+    let mut waiting = false;
+    let mut qmp = loop {
+        match Qmp::connect(&RunPaths::new(&name).control()) {
+            Ok(qmp) => break qmp,
+            Err(_) if run::running_pid(&name).is_some() => {
+                if !waiting {
+                    send(Update::State(State::Running));
+                    waiting = true;
+                }
+
+                std::thread::sleep(Duration::from_secs(1));
+            },
+            Err(_) => return send(Update::State(State::Stopped)),
+        }
     };
 
     match qmp.execute::<StatusInfo>(&Command::QueryStatus) {
