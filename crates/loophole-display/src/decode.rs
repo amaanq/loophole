@@ -1,4 +1,4 @@
-//! HEVC to dma-bufs on the GPU: VA-API decodes, then scale_vaapi converts to BGRX so the
+//! HEVC or H.264 to dma-bufs on the GPU: VA-API decodes, then scale_vaapi converts to BGRX so the
 //! picture imports like a QEMU scanout.
 
 use std::collections::VecDeque;
@@ -8,6 +8,7 @@ use std::ptr;
 
 use anyhow::{Context as _, Result, bail};
 use ffmpeg_sys_next as ff;
+use loophole_wire::Codec;
 
 use crate::listener::{Frame, Plane};
 
@@ -238,7 +239,7 @@ fn export(converted: &ff::AVFrame) -> Result<Frame> {
 }
 
 impl Decoder {
-    pub fn new() -> Result<Self> {
+    pub fn new(kind: Codec) -> Result<Self> {
         unsafe {
             let mut device = ptr::null_mut();
             check(
@@ -253,20 +254,24 @@ impl Decoder {
             )?;
             let device = Owned(device, free_buffer);
 
-            let hevc = ff::avcodec_find_decoder(ff::AVCodecID::AV_CODEC_ID_HEVC);
+            let id = match kind {
+                Codec::Hevc => ff::AVCodecID::AV_CODEC_ID_HEVC,
+                Codec::H264 => ff::AVCodecID::AV_CODEC_ID_H264,
+            };
+            let decoder = ff::avcodec_find_decoder(id);
 
-            if hevc.is_null() {
-                bail!("ffmpeg has no HEVC decoder");
+            if decoder.is_null() {
+                bail!("ffmpeg has no {kind:?} decoder");
             }
 
-            let codec = Owned(ff::avcodec_alloc_context3(hevc), free_codec);
+            let codec = Owned(ff::avcodec_alloc_context3(decoder), free_codec);
             (*codec.0).hw_device_ctx = ff::av_buffer_ref(device.0);
             (*codec.0).get_format = Some(pick_vaapi);
             (*codec.0).flags |= ff::AV_CODEC_FLAG_LOW_DELAY as c_int;
             (*codec.0).extra_hw_frames = HELD as c_int;
             check(
-                "opening the HEVC decoder",
-                ff::avcodec_open2(codec.0, hevc, ptr::null_mut()),
+                "opening the decoder",
+                ff::avcodec_open2(codec.0, decoder, ptr::null_mut()),
             )?;
 
             let packet = Owned(ff::av_packet_alloc(), free_packet);

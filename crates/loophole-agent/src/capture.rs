@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
-use loophole_wire::FromAgent;
+use loophole_wire::{Codec, FromAgent};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{AllocAnyThread as _, DefinedClass as _, define_class, msg_send};
@@ -445,7 +445,11 @@ impl Capture {
         }
         .map_err(|e| anyhow::anyhow!("adding the capture output: {}", e.localizedDescription()))?;
 
-        let _ = tx.send(FromAgent::Hello { width, height });
+        let _ = tx.send(FromAgent::Hello {
+            width,
+            height,
+            codec: Codec::Hevc,
+        });
 
         wait(|done| {
             let block = RcBlock::new(move |error: *mut NSError| {

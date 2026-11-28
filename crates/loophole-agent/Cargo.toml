@@ -2,7 +2,7 @@
 name = "loophole-agent"
 version = "0.1.0"
 edition = "2024"
-description = "Runs in a macOS guest and streams its screen to loophole"
+description = "Streams a macOS guest, or a QEMU VM on another host, to loophole"
 license = "MIT"
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -19,6 +19,16 @@ objc2-core-video = "0.3"
 objc2-foundation = "0.3"
 objc2-screen-capture-kit = "0.3"
 objc2-video-toolbox = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+anyhow = "1"
+async-channel = "2"
+async-io = "2"
+ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec", "swscale"] }
+futures-lite = "2"
+loophole-display = { path = "../loophole-display" }
+loophole-vm = { path = "../loophole-vm" }
+loophole-wire = { path = "../loophole-wire" }
 
 [lints]
 workspace = true

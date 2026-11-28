@@ -15,8 +15,9 @@ pub enum FromAgent {
     Hello {
         width: u32,
         height: u32,
+        codec: Codec,
     },
-    /// One HEVC access unit in Annex B form. Keyframes carry the parameter sets.
+    /// One access unit in Annex B form. Keyframes carry the parameter sets.
     Video {
         keyframe: bool,
         data: Vec<u8>,
@@ -30,6 +31,12 @@ pub enum FromAgent {
         hot_y: u32,
         data: Vec<u8>,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Codec {
+    Hevc,
+    H264,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,10 +139,15 @@ fn text(payload: Vec<u8>) -> io::Result<String> {
 impl FromAgent {
     pub fn write(&self, w: &mut impl Write) -> io::Result<()> {
         match self {
-            Self::Hello { width, height } => {
-                let mut p = [0; 8];
+            Self::Hello {
+                width,
+                height,
+                codec,
+            } => {
+                let mut p = [0; 9];
                 p[..4].copy_from_slice(&width.to_le_bytes());
-                p[4..].copy_from_slice(&height.to_le_bytes());
+                p[4..8].copy_from_slice(&height.to_le_bytes());
+                p[8] = *codec as u8;
                 send(w, 0, &p)
             },
             Self::Video { keyframe, data } => {
@@ -176,6 +188,11 @@ impl FromAgent {
             0 => Self::Hello {
                 width: f.u32()?,
                 height: f.u32()?,
+                codec: match f.take()? {
+                    [0] => Codec::Hevc,
+                    [1] => Codec::H264,
+                    [c] => return Err(invalid(format!("codec {c}"))),
+                },
             },
             1 => {
                 let keyframe = f.flag()?;
