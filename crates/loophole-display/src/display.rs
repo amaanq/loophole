@@ -4,11 +4,11 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use async_channel::Receiver;
 
-use crate::agent;
 use crate::dmabuf::{BufferKey, Dmabuf};
 use crate::input::Sink;
 use crate::listener::{self, CursorShape, Event, Frame};
 use crate::proxies::{ConsoleProxy, KeyboardProxy, MouseProxy, VmProxy, console_path};
+use crate::agent;
 
 pub enum Source {
     Dmabuf {

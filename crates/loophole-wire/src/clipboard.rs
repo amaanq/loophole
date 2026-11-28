@@ -1,3 +1,6 @@
+//! Clipboard text over a serial port to a program in the guest: a magic word, a kind and a
+//! length, each a little-endian u32, then the bytes. A reader resynchronizes on the magic word.
+
 use std::io::{self, ErrorKind, Read, Write};
 
 const MAGIC: u32 = 0x6263_686c;

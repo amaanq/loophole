@@ -2633,6 +2633,7 @@ dependencies = [
  "khronos-egl",
  "loophole-display",
  "loophole-vm",
+ "loophole-wire",
  "slint",
  "slint-build",
 ]
@@ -2673,6 +2674,13 @@ dependencies = [
  "rustix 1.1.5",
  "serde_bytes",
  "zbus",
+]
+
+[[package]]
+name = "loophole-guest"
+version = "0.1.0"
+dependencies = [
+ "loophole-wire",
 ]
 
 [[package]]
