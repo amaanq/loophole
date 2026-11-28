@@ -22,7 +22,6 @@ export component ViewerWindow inherits Window {
     in property <length> cursor-w;
     in property <length> cursor-h;
     in property <string> placeholder;
-    in property <bool> host-cursor;
     in property <bool> stats-visible;
     in property <string> stats;
     in property <string> hint;
@@ -85,7 +84,6 @@ export component ViewerWindow inherits Window {
                 cursor-w: root.cursor-w;
                 cursor-h: root.cursor-h;
                 placeholder: root.placeholder;
-                host-cursor: root.host-cursor;
                 geometry(x, y, w, h) => { root.screen-geometry(x, y, w, h); }
             }
 

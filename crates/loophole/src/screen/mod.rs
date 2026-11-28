@@ -342,7 +342,6 @@ impl Screen {
                     }
 
                     ui.set_placeholder("".into());
-                    ui.set_host_cursor(!display.sends_cursor());
                 }
 
                 s.clipboard = link.or_else(|| display.clipboard().map(Link::agent));
@@ -435,7 +434,6 @@ impl Screen {
         if let Some(ui) = s.ui.upgrade() {
             ui.set_frame(Image::default());
             ui.set_cursor_visible(false);
-            ui.set_host_cursor(false);
             ui.window().request_redraw();
         }
     }
