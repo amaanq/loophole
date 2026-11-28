@@ -168,7 +168,7 @@ pub(super) fn options(gpu_window_sizes: &[u32]) -> EditOptions {
             Capture::Manual => "Ctrl+Alt+G only",
             Capture::Never => "Never",
         }),
-        systems: labels(Os::ALL, Os::as_str),
+        os: labels(Os::ALL, Os::as_str),
     }
 }
 

@@ -1,7 +1,7 @@
 import { Theme } from "../theme.slint";
 import { VmItem } from "../state.slint";
 import { Edit, EditMode, HostDevices, Picking } from "state.slint";
-import { Confirm, StatusBar, StatusDot } from "../components/index.slint";
+import { Confirm, StatusBar, OsIcon } from "../components/index.slint";
 import { VmPane } from "vm-pane.slint";
 import { DevicePicker } from "device-picker.slint";
 
@@ -40,7 +40,8 @@ export component SettingsWindow inherits Window {
                 if !root.creating: VerticalLayout {
                     alignment: center;
                     padding-right: 8px;
-                    StatusDot {
+                    OsIcon {
+                        os: root.vm.icon;
                         state: root.vm.state;
                     }
                 }

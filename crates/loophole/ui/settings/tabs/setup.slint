@@ -1,6 +1,6 @@
 import { Icons } from "../../icons.slint";
 import { Edit } from "../state.slint";
-import { Card, CardFlow, FormRow, Segmented, TextField } from "../../components/index.slint";
+import { Card, CardFlow, FormRow, Select, TextField } from "../../components/index.slint";
 
 export component SetupTab inherits CardFlow {
     Card {
@@ -18,8 +18,8 @@ export component SetupTab inherits CardFlow {
             label: "System";
             icon: Icons.app-window;
             hint: Edit.windows ? "Uses the loophole driver disc" : "Linux 6.14+ and Mesa 25.0+ with amdgpu virtio";
-            Segmented {
-                model: Edit.options.systems;
+            Select {
+                model: Edit.options.os;
                 current-index <=> Edit.vm.os;
             }
         }

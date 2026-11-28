@@ -77,11 +77,28 @@ choice! { pub enum NicModel { E1000e = "e1000e", Virtio = "virtio" } default E10
 choice! { pub enum NetBackend { User = "user", Tap = "tap" } default User }
 choice! { pub enum Proto { Tcp = "tcp", Udp = "udp" } default Tcp }
 choice! { pub enum Capture { Auto = "auto", Manual = "manual", Never = "never" } default Auto }
-choice! { pub enum Os { Windows11 = "Windows 11", Windows10 = "Windows 10", Linux = "Linux" } default Windows11 }
+choice! {
+    pub enum Os {
+        Eleven = "Windows 11",
+        Ten = "Windows 10",
+        Fedora = "Fedora",
+        NixOs = "NixOS",
+        Omarchy = "Omarchy",
+        Ubuntu = "Ubuntu",
+        Debian = "Debian",
+        OpenSuse = "openSUSE",
+        Gentoo = "Gentoo",
+        Alpine = "Alpine",
+        FreeBsd = "FreeBSD",
+        Linux = "Linux",
+        MacOs = "macOS",
+    }
+    default Eleven
+}
 
 impl Os {
     pub const fn windows(self) -> bool {
-        matches!(self, Self::Windows11 | Self::Windows10)
+        matches!(self, Self::Eleven | Self::Ten)
     }
 }
 
