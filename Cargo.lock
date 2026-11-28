@@ -2642,8 +2642,14 @@ name = "loophole-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
+ "async-io",
  "block2 0.6.2",
  "dispatch2",
+ "ffmpeg-sys-next",
+ "futures-lite",
+ "loophole-display",
+ "loophole-vm",
  "loophole-wire",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",

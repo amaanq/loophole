@@ -203,8 +203,8 @@ pub fn connect(
     let mut reader = BufReader::with_capacity(1 << 20, child.stdout.take().context("ssh stdout")?);
     let mut stderr = child.stderr.take().context("ssh stderr")?;
 
-    match FromAgent::read(&mut reader) {
-        Ok(FromAgent::Hello { .. }) => {},
+    let codec = match FromAgent::read(&mut reader) {
+        Ok(FromAgent::Hello { codec, .. }) => codec,
         Ok(other) => bail!("{target}: the agent began with {other:?}"),
         Err(e) => {
             let _ = child.kill();
@@ -220,9 +220,9 @@ pub fn connect(
                 }
             );
         },
-    }
+    };
 
-    let decoder = Decoder::new()?;
+    let decoder = Decoder::new(codec)?;
 
     std::thread::Builder::new()
         .name("agent ssh".into())
