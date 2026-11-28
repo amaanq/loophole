@@ -203,11 +203,17 @@ pub fn connect(
     let mut reader = BufReader::with_capacity(1 << 20, child.stdout.take().context("ssh stdout")?);
     let mut stderr = child.stderr.take().context("ssh stderr")?;
 
-    let codec = match FromAgent::read(&mut reader) {
+    let hello = FromAgent::read(&mut reader);
+
+    if !matches!(hello, Ok(FromAgent::Hello { .. })) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    let codec = match hello {
         Ok(FromAgent::Hello { codec, .. }) => codec,
         Ok(other) => bail!("{target}: the agent began with {other:?}"),
         Err(e) => {
-            let _ = child.kill();
             let mut why = String::new();
             let _ = stderr.read_to_string(&mut why);
             let why = why.trim();
