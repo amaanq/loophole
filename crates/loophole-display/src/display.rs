@@ -4,7 +4,9 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use async_channel::Receiver;
 
+use crate::agent;
 use crate::dmabuf::{BufferKey, Dmabuf};
+use crate::input::Sink;
 use crate::listener::{self, CursorShape, Event, Frame};
 use crate::proxies::{ConsoleProxy, KeyboardProxy, MouseProxy, VmProxy, console_path};
 
@@ -39,19 +41,26 @@ pub struct Changed {
     pub rejected: Option<String>,
 }
 
+enum Backend {
+    Qemu {
+        _conn: zbus::Connection,
+        _listener: zbus::Connection,
+        vm: VmProxy<'static>,
+        console: ConsoleProxy<'static>,
+        keyboard: KeyboardProxy<'static>,
+        mouse: MouseProxy<'static>,
+    },
+    Agent(agent::Connection),
+}
+
 pub struct Display {
-    _conn: zbus::Connection,
-    _listener: zbus::Connection,
-    vm: VmProxy<'static>,
+    backend: Backend,
     pub name: String,
-    pub console: ConsoleProxy<'static>,
     pub label: String,
     pub source: Option<Source>,
     pub y0_top: bool,
     pub serial: u64,
     pub updates: u32,
-    pub keyboard: KeyboardProxy<'static>,
-    pub mouse: MouseProxy<'static>,
 }
 
 impl Display {
@@ -95,26 +104,80 @@ impl Display {
         let (tx, rx) = async_channel::unbounded();
         let listener = listener::register(&console, tx).await?;
         let display = Self {
-            _conn: conn,
-            _listener: listener,
-            vm,
+            backend: Backend::Qemu {
+                _conn: conn,
+                _listener: listener,
+                vm,
+                console,
+                keyboard,
+                mouse,
+            },
             name,
-            console,
             label,
             source: None,
             y0_top: false,
             serial: 0,
             updates: 0,
-            keyboard,
-            mouse,
         };
 
         Ok((display, rx))
     }
 
+    /// Blocks until the agent has answered.
+    pub fn connect_agent(
+        target: &str,
+        port: u16,
+        swap_ctrl_cmd: bool,
+    ) -> Result<(Self, Receiver<Event>)> {
+        let (connection, rx) = agent::connect(target, port, swap_ctrl_cmd)?;
+        let display = Self {
+            name: connection.name.clone(),
+            label: target.to_owned(),
+            backend: Backend::Agent(connection),
+            source: None,
+            y0_top: false,
+            serial: 0,
+            updates: 0,
+        };
+
+        Ok((display, rx))
+    }
+
+    pub const fn sends_cursor(&self) -> bool {
+        matches!(self.backend, Backend::Qemu { .. })
+    }
+
+    pub fn console(&self) -> Option<&ConsoleProxy<'static>> {
+        match &self.backend {
+            Backend::Qemu { console, .. } => Some(console),
+            Backend::Agent(_) => None,
+        }
+    }
+
+    pub fn sink(&self) -> Sink {
+        match &self.backend {
+            Backend::Qemu {
+                keyboard, mouse, ..
+            } => Sink::Qemu {
+                keyboard: keyboard.clone(),
+                mouse: mouse.clone(),
+            },
+            Backend::Agent(connection) => Sink::Agent(connection.input()),
+        }
+    }
+
     pub fn alive(&self) -> impl Future<Output = bool> + 'static {
-        let vm = self.vm.clone();
-        async move { vm.name().await.is_ok() }
+        let vm = match &self.backend {
+            Backend::Qemu { vm, .. } => Some(vm.clone()),
+            Backend::Agent(_) => None,
+        };
+
+        async move {
+            match vm {
+                Some(vm) => vm.name().await.is_ok(),
+                None => true,
+            }
+        }
     }
 
     pub fn event(&mut self, event: Event) -> Changed {
@@ -143,6 +206,7 @@ impl Display {
                 let key = buf.key();
                 self.source = Some(Source::Dmabuf { buf, key });
                 self.y0_top = y0_top;
+                self.updates += 1;
                 self.serial += 1;
                 changed.frame = true;
             },

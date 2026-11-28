@@ -1,0 +1,9 @@
+[package]
+name = "loophole-wire"
+version = "0.1.0"
+edition = "2024"
+description = "The messages between loophole and loophole-agent"
+license = "MIT"
+
+[lints]
+workspace = true

@@ -59,7 +59,7 @@ export component Header inherits Rectangle {
             }
         }
 
-        if !root.vm.running: VerticalLayout {
+        if !root.vm.running && !root.vm.remote: VerticalLayout {
             alignment: center;
             Button {
                 text: "Start";
@@ -102,7 +102,7 @@ export component Header inherits Rectangle {
                 clicked => { root.reset(); }
             }
         }
-        if root.vm.running: VerticalLayout {
+        if root.vm.running || root.vm.remote: VerticalLayout {
             alignment: center;
             IconButton {
                 icon: Icons.maximize;
@@ -110,7 +110,7 @@ export component Header inherits Rectangle {
                 clicked => { root.fullscreen(); }
             }
         }
-        VerticalLayout {
+        if !root.vm.remote: VerticalLayout {
             alignment: center;
             MenuButton {
                 icon: Icons.disc-3;
@@ -131,7 +131,7 @@ export component Header inherits Rectangle {
                 }
             }
         }
-        VerticalLayout {
+        if !root.vm.remote: VerticalLayout {
             alignment: center;
             IconButton {
                 icon: Icons.sliders-horizontal;

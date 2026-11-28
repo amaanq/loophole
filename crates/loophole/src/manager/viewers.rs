@@ -4,11 +4,11 @@ use std::time::Duration;
 
 use loophole_vm::argv::{DRIVER_DRIVE, INSTALL_DRIVE};
 use loophole_vm::qmp::{Command, KeyValue};
-use loophole_vm::{RunPaths, VmConfig};
+use loophole_vm::{Capture, RunPaths, VmConfig};
 use slint::{CloseRequestResponse, ComponentHandle as _};
 
 use super::{Manager, State, Target, Viewer, present};
-use crate::screen::{Options, Screen};
+use crate::screen::{Endpoint, Options, Screen};
 use crate::viewer_window;
 
 fn screen_options(cfg: &VmConfig) -> Options {
@@ -37,7 +37,7 @@ impl Manager {
         let shown = {
             let m = this.borrow();
 
-            if m.vm(name).is_none() {
+            if m.vm(name).is_none() && m.remote(name).is_none() {
                 return;
             }
 
@@ -169,6 +169,7 @@ impl Manager {
 
     pub(super) fn sync_viewers(this: &Rc<RefCell<Self>>) {
         let mut attach = Vec::new();
+        let mut remote_attach = Vec::new();
         let mut detach = Vec::new();
         let mut mute = Vec::new();
         {
@@ -176,6 +177,15 @@ impl Manager {
             let m = &mut *m;
 
             for v in &mut m.viewers {
+                if let Some(remote) = m.remotes.iter().find(|r| r.name == v.name) {
+                    if !v.attached {
+                        remote_attach.push((v.screen.clone(), remote.clone()));
+                        v.attached = true;
+                    }
+
+                    continue;
+                }
+
                 let vm = m.vms.iter().find(|vm| vm.cfg.name == v.name);
                 let state = vm.map_or(State::Stopped, |vm| vm.state);
 
@@ -216,7 +226,21 @@ impl Manager {
         for (screen, cfg) in attach {
             let run = RunPaths::new(&cfg.name);
             screen.borrow_mut().set_options(screen_options(&cfg));
-            Screen::attach(&screen, run.qmp(), cfg.clipboard().then(|| run.clipboard()));
+            Screen::attach(
+                &screen,
+                Endpoint::Qemu {
+                    qmp: run.qmp(),
+                    clipboard: cfg.clipboard().then(|| run.clipboard()),
+                },
+            );
+        }
+
+        for (screen, remote) in remote_attach {
+            screen.borrow_mut().set_options(Options {
+                capture: Capture::Never,
+                ..Options::default()
+            });
+            Screen::attach(&screen, Endpoint::Remote(remote));
         }
 
         for (screen, name) in mute {

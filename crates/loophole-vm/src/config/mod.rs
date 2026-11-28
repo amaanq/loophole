@@ -85,6 +85,10 @@ impl Os {
     }
 }
 
+mod remote;
+
+pub use self::remote::Remote;
+
 const fn yes() -> bool {
     true
 }
@@ -567,13 +571,43 @@ pub fn check_name(name: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn load(name: &str) -> Result<VmConfig> {
-    let path = dirs::config_dir().join(format!("{name}.toml"));
-    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    VmConfig::parse(name, &text).with_context(|| format!("in {}", path.display()))
+pub enum Entry {
+    Local(VmConfig),
+    Remote(Remote),
 }
 
-pub fn load_all() -> Vec<Result<VmConfig>> {
+impl Entry {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Local(cfg) => &cfg.name,
+            Self::Remote(remote) => &remote.name,
+        }
+    }
+}
+
+pub fn load_entry(name: &str) -> Result<Entry> {
+    let path = dirs::config_dir().join(format!("{name}.toml"));
+    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let table: toml::Table =
+        toml::from_str(&text).with_context(|| format!("in {}", path.display()))?;
+
+    let entry = if table.contains_key("remote") {
+        Remote::parse(name, &text).map(Entry::Remote)
+    } else {
+        VmConfig::parse(name, &text).map(Entry::Local)
+    };
+
+    entry.with_context(|| format!("in {}", path.display()))
+}
+
+pub fn load(name: &str) -> Result<VmConfig> {
+    match load_entry(name)? {
+        Entry::Local(cfg) => Ok(cfg),
+        Entry::Remote(_) => bail!("{name} is a remote display, which loophole does not run"),
+    }
+}
+
+pub fn load_all() -> Vec<Result<Entry>> {
     let Ok(entries) = fs::read_dir(dirs::config_dir()) else {
         return Vec::new();
     };
@@ -591,7 +625,7 @@ pub fn load_all() -> Vec<Result<VmConfig>> {
         })
         .collect();
     names.sort();
-    names.iter().map(|name| load(name)).collect()
+    names.iter().map(|name| load_entry(name)).collect()
 }
 
 pub fn save(cfg: &VmConfig) -> Result<()> {

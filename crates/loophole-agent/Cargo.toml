@@ -1,0 +1,24 @@
+[package]
+name = "loophole-agent"
+version = "0.1.0"
+edition = "2024"
+description = "Runs in a macOS guest and streams its screen to loophole"
+license = "MIT"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+anyhow = "1"
+block2 = "0.6"
+dispatch2 = "0.3"
+loophole-wire = { path = "../loophole-wire" }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-media = "0.3"
+objc2-core-video = "0.3"
+objc2-foundation = "0.3"
+objc2-screen-capture-kit = "0.3"
+objc2-video-toolbox = "0.3"
+
+[lints]
+workspace = true

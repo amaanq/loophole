@@ -5,8 +5,10 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use loophole_display::dmabuf::BufferKey;
+use loophole_display::input::Input;
 use loophole_display::{Display, Source};
 use loophole_vm::audio::Muter;
+use loophole_vm::config::Remote;
 use loophole_vm::{Capture, qmp};
 use slint::winit_030::WinitWindowAccessor as _;
 use slint::winit_030::winit::keyboard::ModifiersState;
@@ -24,7 +26,7 @@ mod input;
 
 use self::buttons::Buttons;
 use self::clipboard::Link;
-use self::input::{Input, coalesce};
+use self::input::coalesce;
 
 #[derive(Clone, Default)]
 pub struct Options {
@@ -33,6 +35,14 @@ pub struct Options {
     pub log_stats: bool,
     pub capture: Capture,
     pub mute_unfocused: Option<String>,
+}
+
+pub enum Endpoint {
+    Qemu {
+        qmp: PathBuf,
+        clipboard: Option<PathBuf>,
+    },
+    Remote(Remote),
 }
 
 fn fit(w: f64, h: f64, fw: f64, fh: f64) -> (f64, f64, f64, f64) {
@@ -270,14 +280,32 @@ impl Screen {
         }
     }
 
-    pub fn attach(this: &Rc<RefCell<Self>>, qmp: PathBuf, clipboard: Option<PathBuf>) {
+    pub fn attach(this: &Rc<RefCell<Self>>, endpoint: Endpoint) {
         Self::detach(this);
         this.borrow().set_placeholder("Connecting…");
         let weak = Rc::downgrade(this);
         let task = slint::spawn_local(async move {
-            let result = match unblock(move || qmp::attach_display(&qmp)).await {
-                Ok(stream) => Display::connect(stream).await,
-                Err(e) => Err(e),
+            let (result, clipboard) = match endpoint {
+                Endpoint::Qemu { qmp, clipboard } => {
+                    let result = match unblock(move || qmp::attach_display(&qmp)).await {
+                        Ok(stream) => Display::connect(stream).await,
+                        Err(e) => Err(e),
+                    };
+
+                    (result, clipboard)
+                },
+                Endpoint::Remote(remote) => {
+                    let result = unblock(move || {
+                        Display::connect_agent(
+                            &remote.ssh_target(),
+                            remote.port,
+                            remote.swap_ctrl_cmd,
+                        )
+                    })
+                    .await;
+
+                    (result, None)
+                },
             };
 
             let link = match clipboard {
@@ -301,8 +329,7 @@ impl Screen {
             };
 
             let (itx, irx) = async_channel::unbounded::<Input>();
-            let keyboard = display.keyboard.clone();
-            let mouse = display.mouse.clone();
+            let mut sink = display.sink();
             {
                 let mut s = this.borrow_mut();
 
@@ -312,6 +339,7 @@ impl Screen {
                     }
 
                     ui.set_placeholder("".into());
+                    ui.set_host_cursor(!display.sends_cursor());
                 }
 
                 s.display = Some(display);
@@ -348,22 +376,14 @@ impl Screen {
                     let (i, rest) = coalesce(first, || irx.try_recv().ok());
                     next = rest;
 
-                    let r = match i {
-                        Input::Key(q, true) => keyboard.press(q).await,
-                        Input::Key(q, false) => keyboard.release(q).await,
-                        Input::Abs(x, y) => mouse.set_abs_position(x, y).await,
-                        Input::Rel(dx, dy) => {
-                            let r = mouse.rel_motion(dx, dy).await;
+                    let r = sink.send(i).await;
 
-                            if r.is_err() && std::mem::replace(&mut rel_failed, true) {
-                                continue;
-                            }
-
-                            r
-                        },
-                        Input::Button(b, true) => mouse.press(b).await,
-                        Input::Button(b, false) => mouse.release(b).await,
-                    };
+                    if matches!(i, Input::Rel(..))
+                        && r.is_err()
+                        && std::mem::replace(&mut rel_failed, true)
+                    {
+                        continue;
+                    }
 
                     if let Err(e) = r {
                         eprintln!("loophole: input: {e}");
@@ -410,6 +430,7 @@ impl Screen {
         if let Some(ui) = s.ui.upgrade() {
             ui.set_frame(Image::default());
             ui.set_cursor_visible(false);
+            ui.set_host_cursor(false);
             ui.window().request_redraw();
         }
     }
@@ -476,7 +497,8 @@ impl Screen {
                 return;
             }
 
-            (d.console.clone(), size)
+            let Some(console) = d.console() else { return };
+            (console.clone(), size)
         };
         this.borrow_mut().sent_size = Some(size);
         let _ = slint::spawn_local(async move {
@@ -515,7 +537,7 @@ impl Screen {
             let (vm_check, console) = {
                 let s = this.borrow();
                 let Some(d) = s.display.as_ref() else { return };
-                (d.alive(), d.console.clone())
+                (d.alive(), d.console().cloned())
             };
             drop(this);
 
@@ -527,7 +549,9 @@ impl Screen {
                 return;
             }
 
-            let Some(mhz) = refresh else { return };
+            let (Some(mhz), Some(console)) = (refresh, console) else {
+                return;
+            };
             let Some(this) = weak.upgrade() else { return };
 
             if this.borrow().sent_refresh == Some(mhz) {

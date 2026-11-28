@@ -170,7 +170,7 @@ export component VmListWindow inherits Window {
                     IconButton {
                         icon: Icons.sliders-horizontal;
                         tooltip: "Settings";
-                        enabled: root.has-current;
+                        enabled: root.has-current && !root.current.remote;
                         clicked => { root.open-settings(); }
                     }
                 }
