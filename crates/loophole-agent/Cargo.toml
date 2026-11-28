@@ -24,7 +24,7 @@ objc2-video-toolbox = "0.3"
 anyhow = "1"
 async-channel = "2"
 async-io = "2"
-ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec", "swscale"] }
+ffmpeg-sys-next = { version = "9.1", default-features = false, features = ["avcodec"] }
 futures-lite = "2"
 loophole-display = { path = "../loophole-display" }
 loophole-vm = { path = "../loophole-vm" }
