@@ -1,5 +1,7 @@
 use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::net::UnixStream;
+use std::ptr::NonNull;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use anyhow::Result;
 use async_channel::Sender;
@@ -221,6 +223,7 @@ impl Listener {
         vec![
             "org.qemu.Display1.Listener".into(),
             "org.qemu.Display1.Listener.Unix.ScanoutDMABUF2".into(),
+            "org.qemu.Display1.Listener.Unix.Map".into(),
         ]
     }
 }
@@ -300,6 +303,153 @@ impl ListenerV2 {
     }
 }
 
+/// A guest surface QEMU shares as memory, mapped read-only.
+struct Mapped {
+    base: NonNull<u8>,
+    len: usize,
+    offset: usize,
+    width: u32,
+    height: u32,
+    stride: u32,
+}
+
+// SAFETY: the mapping is only read, and only under the lock that owns it.
+unsafe impl Send for Mapped {}
+
+impl Drop for Mapped {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = rustix::mm::munmap(self.base.as_ptr().cast(), self.len);
+        }
+    }
+}
+
+impl Mapped {
+    fn new(
+        fd: &OwnedFd,
+        offset: u32,
+        width: u32,
+        height: u32,
+        stride: u32,
+    ) -> Result<Self, String> {
+        let len = file_size(fd).ok_or("surface size unknown")? as usize;
+        let offset = offset as usize;
+
+        if stride < width * 4 || offset + stride as usize * height as usize > len {
+            return Err(format!(
+                "{width}x{height} with stride {stride} past {len} bytes"
+            ));
+        }
+
+        let base = unsafe {
+            rustix::mm::mmap(
+                std::ptr::null_mut(),
+                len,
+                rustix::mm::ProtFlags::READ,
+                rustix::mm::MapFlags::SHARED,
+                fd,
+                0,
+            )
+        }
+        .map_err(|e| format!("mapping the surface: {e}"))?;
+
+        Ok(Self {
+            base: NonNull::new(base.cast()).ok_or("mmap returned null")?,
+            len,
+            offset,
+            width,
+            height,
+            stride,
+        })
+    }
+
+    /// Copies the rows of a rectangle, clipped to the surface, packed at 4 bytes per pixel.
+    fn rows(&self, x: i32, y: i32, w: i32, h: i32) -> Option<(u32, Vec<u8>)> {
+        let clamp = |v: i32, max: u32| u32::try_from(v).unwrap_or(0).min(max);
+        let (x0, y0) = (clamp(x, self.width), clamp(y, self.height));
+        let (x1, y1) = (clamp(x + w, self.width), clamp(y + h, self.height));
+
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+
+        let row = (x1 - x0) as usize * 4;
+        let mut out = Vec::with_capacity(row * (y1 - y0) as usize);
+        let surface =
+            unsafe { std::slice::from_raw_parts(self.base.as_ptr().cast_const(), self.len) };
+
+        for line in y0..y1 {
+            let start = self.offset + line as usize * self.stride as usize + x0 as usize * 4;
+            out.extend_from_slice(&surface[start..start + row]);
+        }
+
+        Some(((x1 - x0) * 4, out))
+    }
+}
+
+struct ListenerMap {
+    listener: Listener,
+    surface: Arc<Mutex<Option<Mapped>>>,
+}
+
+#[zbus::interface(name = "org.qemu.Display1.Listener.Unix.Map")]
+impl ListenerMap {
+    fn scanout_map(
+        &self,
+        handle: Fd<'_>,
+        offset: u32,
+        width: u32,
+        height: u32,
+        stride: u32,
+        _pixman_format: u32,
+    ) -> zbus::fdo::Result<()> {
+        let fd = handle
+            .as_fd()
+            .try_clone_to_owned()
+            .map_err(|e| zbus::fdo::Error::Failed(e.to_string()))?;
+        let mut surface = self.surface.lock().unwrap_or_else(PoisonError::into_inner);
+        *surface = None;
+
+        match Mapped::new(&fd, offset, width, height, stride) {
+            Ok(mapped) => {
+                let w = width.min(i32::MAX as u32) as i32;
+                let h = height.min(i32::MAX as u32) as i32;
+
+                if let Some((stride, data)) = mapped.rows(0, 0, w, h) {
+                    self.listener.send(Event::Scanout(Frame::Memory {
+                        width,
+                        height,
+                        stride,
+                        data,
+                    }));
+                }
+
+                *surface = Some(mapped);
+            },
+            Err(why) => self
+                .listener
+                .send(Event::Rejected(format!("shared surface: {why}"))),
+        }
+
+        Ok(())
+    }
+
+    fn update_map(&self, x: i32, y: i32, width: i32, height: i32) {
+        let surface = self.surface.lock().unwrap_or_else(PoisonError::into_inner);
+
+        if let Some((stride, data)) = surface.as_ref().and_then(|m| m.rows(x, y, width, height)) {
+            self.listener.send(Event::Update {
+                x: x.max(0),
+                y: y.max(0),
+                w: (stride / 4) as i32,
+                h: (data.len() / stride as usize) as i32,
+                stride,
+                data: Some(data),
+            });
+        }
+    }
+}
+
 pub async fn register(console: &ConsoleProxy<'_>, tx: Sender<Event>) -> Result<zbus::Connection> {
     let (ours, theirs) = UnixStream::pair()?;
     console.register_listener(theirs.as_fd().into()).await?;
@@ -307,7 +457,14 @@ pub async fn register(console: &ConsoleProxy<'_>, tx: Sender<Event>) -> Result<z
     let conn = zbus::connection::Builder::async_io_unix_stream(ours)
         .p2p()
         .serve_at("/org/qemu/Display1/Listener", listener.clone())?
-        .serve_at("/org/qemu/Display1/Listener", ListenerV2(listener))?
+        .serve_at("/org/qemu/Display1/Listener", ListenerV2(listener.clone()))?
+        .serve_at(
+            "/org/qemu/Display1/Listener",
+            ListenerMap {
+                listener,
+                surface: Arc::default(),
+            },
+        )?
         .build()
         .await?;
 
