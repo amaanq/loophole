@@ -37,6 +37,12 @@ pub struct Texture {
     last_used: Instant,
 }
 
+pub struct Canvas {
+    pub id: NonZeroU32,
+    pub width: u32,
+    pub height: u32,
+}
+
 pub struct Gl {
     glow: glow::Context,
     // The library stays loaded while its function pointers are in use.
@@ -46,6 +52,7 @@ pub struct Gl {
     destroy_image: DestroyImage,
     image_target_texture: ImageTargetTexture,
     textures: HashMap<BufferKey, Texture>,
+    canvas: Option<Canvas>,
 }
 
 impl Gl {
@@ -85,6 +92,7 @@ impl Gl {
             },
             _egl: egl,
             textures: HashMap::new(),
+            canvas: None,
         })
     }
 
@@ -197,6 +205,110 @@ impl Gl {
         }
     }
 
+    /// A texture that frames in memory are drawn into, rectangle by rectangle. The pixels are
+    /// BGRX in memory, and the swizzle shows them as RGB with full alpha.
+    pub fn canvas(&mut self, width: u32, height: u32) -> Result<&Canvas> {
+        if self
+            .canvas
+            .as_ref()
+            .is_some_and(|c| (c.width, c.height) != (width, height))
+        {
+            self.drop_canvas();
+        }
+
+        if self.canvas.is_none() {
+            let id = unsafe {
+                let tex = self
+                    .glow
+                    .create_texture()
+                    .map_err(|e| anyhow::anyhow!("glGenTextures: {e}"))?;
+                self.glow.bind_texture(glow::TEXTURE_2D, Some(tex));
+                self.glow.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    width as i32,
+                    height as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+
+                for (name, value) in [
+                    (glow::TEXTURE_MIN_FILTER, glow::LINEAR),
+                    (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+                    (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                    (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+                    (glow::TEXTURE_SWIZZLE_R, glow::BLUE),
+                    (glow::TEXTURE_SWIZZLE_B, glow::RED),
+                    (glow::TEXTURE_SWIZZLE_A, glow::ONE),
+                ] {
+                    self.glow
+                        .tex_parameter_i32(glow::TEXTURE_2D, name, value as i32);
+                }
+
+                self.glow.bind_texture(glow::TEXTURE_2D, None);
+                tex.0
+            };
+
+            self.canvas = Some(Canvas { id, width, height });
+        }
+
+        Ok(self.canvas.as_ref().expect("created above"))
+    }
+
+    pub fn draw(&self, rect: (u32, u32, u32, u32), data: &[u8], stride: u32) {
+        let Some(canvas) = &self.canvas else { return };
+        let (x, y, w, h) = rect;
+
+        if x + w > canvas.width
+            || y + h > canvas.height
+            || data.len() < (y + h) as usize * stride as usize
+        {
+            return;
+        }
+
+        unsafe {
+            self.glow
+                .bind_texture(glow::TEXTURE_2D, Some(glow::NativeTexture(canvas.id)));
+            self.glow
+                .pixel_store_i32(glow::UNPACK_ROW_LENGTH, (stride / 4) as i32);
+            self.glow
+                .pixel_store_i32(glow::UNPACK_SKIP_PIXELS, x as i32);
+            self.glow.pixel_store_i32(glow::UNPACK_SKIP_ROWS, y as i32);
+            self.glow.tex_sub_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                x as i32,
+                y as i32,
+                w as i32,
+                h as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(data)),
+            );
+
+            for name in [
+                glow::UNPACK_ROW_LENGTH,
+                glow::UNPACK_SKIP_PIXELS,
+                glow::UNPACK_SKIP_ROWS,
+            ] {
+                self.glow.pixel_store_i32(name, 0);
+            }
+
+            self.glow.bind_texture(glow::TEXTURE_2D, None);
+        }
+    }
+
+    fn drop_canvas(&mut self) {
+        if let Some(c) = self.canvas.take() {
+            unsafe {
+                self.glow.delete_texture(glow::NativeTexture(c.id));
+            }
+        }
+    }
+
     pub fn evict(&mut self, keep: &[BufferKey], idle: Duration) {
         let now = Instant::now();
         let old: Vec<BufferKey> = self
@@ -217,6 +329,8 @@ impl Gl {
         for (_, t) in std::mem::take(&mut self.textures) {
             self.delete(t);
         }
+
+        self.drop_canvas();
     }
 
     fn delete(&self, t: Texture) {

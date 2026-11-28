@@ -76,6 +76,7 @@ impl Screen {
             stride,
             data,
         }) = &d.source
+            && self.gl.is_none()
             && self.shown_memory != Some(d.serial)
         {
             ui.set_frame(bgrx_image(*width, *height, *stride, data, false));
@@ -96,11 +97,48 @@ impl Screen {
             return;
         };
 
-        let Some(display) = self.display.as_ref() else {
+        let Some(display) = self.display.as_mut() else {
             gl.clear();
             self.shown_key = None;
+            self.shown_canvas = None;
             return;
         };
+
+        if let Some(Source::Memory { width, height, .. }) = &display.source {
+            let size = (*width, *height);
+            let fresh = self.shown_canvas != Some(size);
+            let dirty = display.take_dirty();
+
+            match gl.canvas(size.0, size.1) {
+                Ok(canvas) if fresh => {
+                    let image = unsafe {
+                        BorrowedOpenGLTextureBuilder::new_gl_2d_rgba_texture(canvas.id, size.into())
+                    }
+                    .origin(BorrowedOpenGLTextureOrigin::TopLeft)
+                    .build();
+                    ui.set_frame(image);
+                    self.shown_canvas = Some(size);
+                    self.shown_key = None;
+                    self.shown_memory = None;
+                },
+                Ok(_) => {},
+                Err(e) => {
+                    eprintln!("loophole: {e:#}");
+                    return;
+                },
+            }
+
+            let rect = if fresh {
+                Some((0, 0, size.0, size.1))
+            } else {
+                dirty
+            };
+
+            if let (Some(rect), Some(Source::Memory { stride, data, .. })) = (rect, &display.source)
+            {
+                gl.draw(rect, data, *stride);
+            }
+        }
 
         let mut keep = None;
 
@@ -129,6 +167,7 @@ impl Screen {
                         ui.set_frame(image);
                         self.shown_key = Some((*key, display.y0_top));
                         self.shown_memory = None;
+                        self.shown_canvas = None;
                         self.import_error = None;
                     },
                     Err(e) => {

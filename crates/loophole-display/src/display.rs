@@ -61,6 +61,8 @@ pub struct Display {
     pub y0_top: bool,
     pub serial: u64,
     pub updates: u32,
+    /// The part of a memory frame changed since the last `take_dirty`, as x, y, w, h.
+    dirty: Option<(u32, u32, u32, u32)>,
 }
 
 impl Display {
@@ -118,6 +120,7 @@ impl Display {
             y0_top: false,
             serial: 0,
             updates: 0,
+            dirty: None,
         };
 
         Ok((display, rx))
@@ -138,9 +141,26 @@ impl Display {
             y0_top: false,
             serial: 0,
             updates: 0,
+            dirty: None,
         };
 
         Ok((display, rx))
+    }
+
+    pub const fn take_dirty(&mut self) -> Option<(u32, u32, u32, u32)> {
+        self.dirty.take()
+    }
+
+    fn mark_dirty(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        self.dirty = Some(match self.dirty {
+            None => (x, y, w, h),
+            Some((dx, dy, dw, dh)) => {
+                let (left, top) = (dx.min(x), dy.min(y));
+                let right = (dx + dw).max(x + w);
+                let bottom = (dy + dh).max(y + h);
+                (left, top, right - left, bottom - top)
+            },
+        });
     }
 
     pub const fn sends_cursor(&self) -> bool {
@@ -222,6 +242,7 @@ impl Display {
                     stride,
                     data,
                 });
+                self.dirty = Some((0, 0, width, height));
                 self.y0_top = false;
                 self.serial += 1;
                 changed.frame = true;
@@ -250,7 +271,10 @@ impl Display {
                         height: *height,
                         stride: *dst_stride,
                     };
-                    surface.copy_rect((x, y, w, h), &rows, stride);
+                    if surface.copy_rect((x, y, w, h), &rows, stride) {
+                        let clamp = |v: i32| u32::try_from(v).unwrap_or(0);
+                        self.mark_dirty(clamp(x), clamp(y), clamp(w), clamp(h));
+                    }
                 }
 
                 self.updates += 1;
@@ -279,14 +303,14 @@ struct Surface<'a> {
 }
 
 impl Surface<'_> {
-    fn copy_rect(self, rect: (i32, i32, i32, i32), rows: &[u8], stride: u32) {
+    fn copy_rect(self, rect: (i32, i32, i32, i32), rows: &[u8], stride: u32) -> bool {
         let clamp = |v: i32| usize::try_from(v).unwrap_or(0);
         let (x, y, w, h) = (clamp(rect.0), clamp(rect.1), clamp(rect.2), clamp(rect.3));
         let (stride, dst_stride) = (stride as usize, self.stride as usize);
         let fits = h == 0 || rows.len() >= (h - 1) * stride + w * 4;
 
         if !fits || x + w > self.width as usize || y + h > self.height as usize {
-            return;
+            return false;
         }
 
         for r in 0..h {
@@ -294,5 +318,7 @@ impl Surface<'_> {
             let to = (y + r) * dst_stride + x * 4;
             self.data[to..to + w * 4].copy_from_slice(&rows[from..from + w * 4]);
         }
+
+        true
     }
 }
