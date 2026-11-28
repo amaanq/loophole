@@ -2,6 +2,8 @@
 mod capture;
 #[cfg(target_os = "macos")]
 mod input;
+#[cfg(target_os = "macos")]
+mod pasteboard;
 
 #[cfg(target_os = "macos")]
 fn main() -> anyhow::Result<()> {
@@ -15,8 +17,9 @@ fn main() -> anyhow::Result<()> {
 
     use crate::capture::Capture;
     use crate::input::Injector;
+    use crate::pasteboard::Pasteboard;
 
-    fn serve(stream: TcpStream) -> anyhow::Result<()> {
+    fn serve(stream: TcpStream, pasteboard: &Pasteboard) -> anyhow::Result<()> {
         stream.set_nodelay(true)?;
         let (tx, rx) = mpsc::channel::<FromAgent>();
         let mut writer = BufWriter::with_capacity(1 << 16, stream.try_clone()?);
@@ -29,12 +32,14 @@ fn main() -> anyhow::Result<()> {
             }
         });
 
-        let capture = Capture::start(tx)?;
+        let capture = Capture::start(tx.clone())?;
+        let _watch = pasteboard.watch(tx);
         let mut injector = Injector::new(capture.size())?;
         let mut reader = BufReader::new(stream);
 
         loop {
             match FromClient::read(&mut reader) {
+                Ok(FromClient::Clipboard(text)) => pasteboard.set(&text),
                 Ok(FromClient::Keyframe) => capture.keyframe(),
                 Ok(event) => injector.inject(&event),
                 Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(()),
@@ -44,17 +49,19 @@ fn main() -> anyhow::Result<()> {
     }
 
     let listener = TcpListener::bind(("127.0.0.1", PORT)).context("binding the agent port")?;
+    let pasteboard = Pasteboard::start();
     eprintln!("loophole-agent: listening on 127.0.0.1:{PORT}");
 
     for stream in listener.incoming() {
         let stream = stream?;
+        let pasteboard = pasteboard.clone();
 
         thread::spawn(move || {
             let peer = stream
                 .peer_addr()
                 .map_or_else(|_| "?".into(), |p| p.to_string());
 
-            if let Err(e) = serve(stream) {
+            if let Err(e) = serve(stream, &pasteboard) {
                 eprintln!("loophole-agent: {peer}: {e:#}");
             }
         });

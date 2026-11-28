@@ -40,6 +40,17 @@ pub struct AgentInput {
     swap_ctrl_cmd: bool,
 }
 
+#[derive(Clone)]
+pub struct Clipboard(mpsc::Sender<FromClient>);
+
+impl Clipboard {
+    pub fn push(&self, text: &str) -> Result<()> {
+        self.0
+            .send(FromClient::Clipboard(text.to_owned()))
+            .context("the agent connection is closed")
+    }
+}
+
 impl AgentInput {
     pub(crate) fn send(&self, input: Input) -> Result<()> {
         let message = match input {
@@ -86,6 +97,10 @@ impl Connection {
             swap_ctrl_cmd: self.swap_ctrl_cmd,
         }
     }
+
+    pub fn clipboard(&self) -> Clipboard {
+        Clipboard(self.writer.clone())
+    }
 }
 
 struct Session {
@@ -121,6 +136,11 @@ impl Session {
                             broken = true;
                             let _ = self.writer.send(FromClient::Keyframe);
                         },
+                    }
+                },
+                FromAgent::Clipboard(text) => {
+                    if self.events.send_blocking(Event::Clipboard(text)).is_err() {
+                        return Ok(());
                     }
                 },
             }

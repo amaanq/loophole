@@ -287,7 +287,7 @@ impl Injector {
                     0,
                 ));
             },
-            FromClient::Keyframe => {},
+            FromClient::Clipboard(_) | FromClient::Keyframe => {},
         }
     }
 }

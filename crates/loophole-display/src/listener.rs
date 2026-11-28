@@ -58,6 +58,7 @@ pub enum Event {
         visible: bool,
     },
     Rejected(String),
+    Clipboard(String),
 }
 
 #[derive(Clone)]

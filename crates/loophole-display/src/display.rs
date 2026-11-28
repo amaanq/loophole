@@ -39,6 +39,7 @@ pub struct Changed {
     pub cursor_visible: Option<bool>,
     pub cursor_at: Option<(i32, i32)>,
     pub rejected: Option<String>,
+    pub clipboard: Option<String>,
 }
 
 enum Backend {
@@ -163,6 +164,13 @@ impl Display {
         });
     }
 
+    pub fn clipboard(&self) -> Option<agent::Clipboard> {
+        match &self.backend {
+            Backend::Agent(connection) => Some(connection.clipboard()),
+            Backend::Qemu { .. } => None,
+        }
+    }
+
     pub const fn sends_cursor(&self) -> bool {
         matches!(self.backend, Backend::Qemu { .. })
     }
@@ -284,6 +292,7 @@ impl Display {
             Event::Rejected(why) => {
                 changed.rejected = Some(format!("{}: not shown: {why}", self.label));
             },
+            Event::Clipboard(text) => changed.clipboard = Some(text),
             Event::Cursor(shape) => changed.cursor = Some(shape),
             Event::CursorSet { x, y, visible } => {
                 changed.cursor_visible = Some(visible);
