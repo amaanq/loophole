@@ -1,0 +1,12 @@
+[package]
+name = "loophole-guest"
+version = "0.1.0"
+edition = "2024"
+description = "Runs in a Linux guest on Wayland and shares its clipboard with loophole over a virtio port"
+license = "MIT"
+
+[dependencies]
+loophole-wire = { path = "../loophole-wire" }
+
+[lints]
+workspace = true

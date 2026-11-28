@@ -2,42 +2,101 @@ use std::io::{BufReader, BufWriter};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
-use async_channel::Receiver;
+use async_channel::{Receiver, Sender};
 use async_io::Timer;
 use futures_lite::future;
 use loophole_display::input::{Input, Sink};
 use loophole_display::proxies::button;
 use loophole_display::{Display, Source};
 use loophole_vm::qmp;
-use loophole_wire::{Button, Codec, FromAgent, FromClient, PORT};
+use loophole_wire::{Button, Codec, FromAgent, FromClient, PORT, clipboard};
 
 use crate::encode::Encoder;
 
 const FRAME: Duration = Duration::from_micros(16_667);
 const MAX_WIDTH: u32 = 2560;
 
+/// QEMU's socket chardev serves one client and leaves later ones blocked in connect, so the agent
+/// holds the guest's port for its whole life and hands copies to the newest viewer.
+#[derive(Default)]
+struct Guest {
+    port: Mutex<Option<UnixStream>>,
+    viewer: Mutex<Option<Sender<String>>>,
+}
+
+impl Guest {
+    fn bridge(&self, path: &Path) -> ! {
+        let mut reported = false;
+
+        loop {
+            match UnixStream::connect(path).and_then(|port| Ok((port.try_clone()?, port))) {
+                Ok((reader, port)) => {
+                    reported = false;
+                    *self.port.lock().unwrap_or_else(PoisonError::into_inner) = Some(port);
+                    let mut reader = BufReader::new(reader);
+
+                    while let Ok(Some(text)) = clipboard::read_text(&mut reader) {
+                        let viewer = self.viewer.lock().unwrap_or_else(PoisonError::into_inner);
+
+                        if let Some(viewer) = &*viewer {
+                            let _ = viewer.send_blocking(text);
+                        }
+                    }
+
+                    *self.port.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                },
+                Err(e) if !reported => {
+                    eprintln!("loophole-agent: {}: {e}", path.display());
+                    reported = true;
+                },
+                Err(_) => {},
+            }
+
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+
+    fn offer(&self, text: &str) {
+        let port = self.port.lock().unwrap_or_else(PoisonError::into_inner);
+
+        if let Some(port) = &*port
+            && let Err(e) = clipboard::write_text(&mut &*port, text)
+        {
+            eprintln!("loophole-agent: offering the host's clipboard: {e}");
+        }
+    }
+}
+
 enum Message {
     Display(loophole_display::listener::Event),
     Client(FromClient),
+    GuestCopied(String),
     Tick,
 }
 
-/// Serves one QEMU VM on this host, attached through its QMP socket, to loophole over ssh.
+/// Serves one QEMU VM on this host, attached through its QMP socket, to loophole over ssh. The
+/// optional clipboard socket is a chardev on a virtio serial port that loophole-guest serves.
 pub fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let qmp: PathBuf = args
         .next()
-        .context("usage: loophole-agent QMP_SOCKET [PORT]")?
+        .context("usage: loophole-agent QMP_SOCKET [PORT [CLIPBOARD_SOCKET]]")?
         .into();
     let port = match args.next() {
         Some(p) => p.to_string_lossy().parse().context("the port")?,
         None => PORT,
     };
+    let guest = args.next().map(|path| {
+        let guest = Arc::new(Guest::default());
+        let bridged = guest.clone();
+        thread::spawn(move || bridged.bridge(Path::new(&path)));
+        guest
+    });
     let listener = TcpListener::bind(("127.0.0.1", port)).context("binding the agent port")?;
     eprintln!(
         "loophole-agent: serving {} on 127.0.0.1:{port}",
@@ -46,10 +105,10 @@ pub fn main() -> Result<()> {
 
     for stream in listener.incoming() {
         let stream = stream?;
-        let qmp = qmp.clone();
+        let (qmp, guest) = (qmp.clone(), guest.clone());
 
         thread::spawn(move || {
-            if let Err(e) = serve(stream, &qmp) {
+            if let Err(e) = serve(stream, &qmp, guest.as_deref()) {
                 eprintln!("loophole-agent: {e:#}");
             }
         });
@@ -58,7 +117,7 @@ pub fn main() -> Result<()> {
     Ok(())
 }
 
-fn serve(stream: TcpStream, qmp: &Path) -> Result<()> {
+fn serve(stream: TcpStream, qmp: &Path, guest: Option<&Guest>) -> Result<()> {
     stream.set_nodelay(true)?;
     let dbus = qmp::attach_display(qmp)?;
     let (tx, rx) = mpsc::channel::<FromAgent>();
@@ -83,7 +142,13 @@ fn serve(stream: TcpStream, qmp: &Path) -> Result<()> {
         }
     });
 
-    future::block_on(session(dbus, &client, &tx))
+    let guest = guest.map(|guest| {
+        let (copied_tx, copied) = async_channel::unbounded();
+        *guest.viewer.lock().unwrap_or_else(PoisonError::into_inner) = Some(copied_tx);
+        (guest, copied)
+    });
+
+    future::block_on(session(dbus, &client, &tx, guest))
 }
 
 #[expect(
@@ -94,9 +159,12 @@ async fn session(
     dbus: UnixStream,
     client: &Receiver<FromClient>,
     tx: &mpsc::Sender<FromAgent>,
+    guest: Option<(&Guest, Receiver<String>)>,
 ) -> Result<()> {
     let (mut display, events) = Display::connect(dbus).await?;
     let mut sink = display.sink();
+    // The guest reports the text it was just given as a new copy.
+    let mut offered: Option<String> = None;
     let started = Instant::now();
     let mut encoder: Option<Encoder> = None;
     let mut cursor = None;
@@ -107,8 +175,20 @@ async fn session(
         let wait = pending.then(|| (last + FRAME).saturating_duration_since(Instant::now()));
         let message = future::or(
             future::or(
-                async { events.recv().await.map(Message::Display).ok() },
-                async { client.recv().await.map(Message::Client).ok() },
+                future::or(
+                    async { events.recv().await.map(Message::Display).ok() },
+                    async { client.recv().await.map(Message::Client).ok() },
+                ),
+                async {
+                    match &guest {
+                        // A newer viewer took the copies, the picture goes on.
+                        Some((_, copied)) => match copied.recv().await {
+                            Ok(text) => Some(Message::GuestCopied(text)),
+                            Err(_) => future::pending().await,
+                        },
+                        None => future::pending().await,
+                    }
+                },
             ),
             async {
                 match wait {
@@ -160,8 +240,19 @@ async fn session(
                         eprintln!("loophole-agent: resizing: {e:#}");
                     }
                 },
-                FromClient::Clipboard(_) => {},
+                FromClient::Clipboard(text) => {
+                    if let Some((guest, _)) = &guest {
+                        guest.offer(&text);
+                        offered = Some(text);
+                    }
+                },
                 input => inject(&mut sink, input).await?,
+            },
+            // loophole reads the Hello first.
+            Some(Message::GuestCopied(text)) => {
+                if encoder.is_some() && offered.as_ref() != Some(&text) {
+                    let _ = tx.send(FromAgent::Clipboard(text));
+                }
             },
             Some(Message::Tick) => {},
         }

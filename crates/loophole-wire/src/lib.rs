@@ -3,6 +3,8 @@
 
 use std::io::{self, Read, Write};
 
+pub mod clipboard;
+
 /// The agent listens here on the guest's loopback, and loophole reaches it over ssh.
 pub const PORT: u16 = 15900;
 

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use loophole_display::agent;
-use loophole_vm::clipboard;
+use loophole_wire::clipboard;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 
