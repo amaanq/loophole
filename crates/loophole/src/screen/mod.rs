@@ -65,6 +65,7 @@ pub struct Screen {
     gl_error: Option<String>,
     shown_key: Option<(BufferKey, bool)>,
     shown_memory: Option<u64>,
+    shown_canvas: Option<(u32, u32)>,
     import_error: Option<String>,
 
     cursor: Option<(i32, i32, i32, i32)>,
@@ -132,6 +133,7 @@ impl Screen {
                 gl_error: None,
                 shown_key: None,
                 shown_memory: None,
+                shown_canvas: None,
                 import_error: None,
                 cursor: None,
                 cursor_visible: true,
@@ -195,6 +197,7 @@ impl Screen {
                     // Textures go with the context, which is current now.
                     s.gl = None;
                     s.shown_key = None;
+                    s.shown_canvas = None;
                 },
                 _ => {},
             }
@@ -350,6 +353,7 @@ impl Screen {
                 s.sent_refresh = None;
                 s.shown_key = None;
                 s.shown_memory = None;
+                s.shown_canvas = None;
                 s.last_abs = None;
 
                 if s.focused {
@@ -424,6 +428,7 @@ impl Screen {
         s.muter = None;
         s.cursor = None;
         s.shown_memory = None;
+        s.shown_canvas = None;
         s.probe_timer.stop();
         s.update_hint();
 
