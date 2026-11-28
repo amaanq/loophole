@@ -2,7 +2,7 @@
 //! 12-core Cortex-A720 host where x264 managed 86.
 
 use std::ffi::{CStr, c_int};
-use std::ptr;
+use std::{ptr, thread};
 
 use anyhow::{Result, bail};
 use ffmpeg_sys_next as ff;
@@ -24,7 +24,6 @@ pub struct Encoder {
     context: *mut ff::AVCodecContext,
     picture: *mut ff::AVFrame,
     packet: *mut ff::AVPacket,
-    scaler: *mut ff::SwsContext,
     pub size: (u32, u32),
     pts: i64,
 }
@@ -32,7 +31,6 @@ pub struct Encoder {
 impl Drop for Encoder {
     fn drop(&mut self) {
         unsafe {
-            ff::sws_freeContext(self.scaler);
             ff::av_packet_free(&raw mut self.packet);
             ff::av_frame_free(&raw mut self.picture);
             ff::avcodec_free_context(&raw mut self.context);
@@ -63,11 +61,10 @@ impl Encoder {
                 bail!("ffmpeg has no libx264");
             }
 
-            let mut encoder = Self {
+            let encoder = Self {
                 context: ff::avcodec_alloc_context3(x264),
                 picture: ff::av_frame_alloc(),
                 packet: ff::av_packet_alloc(),
-                scaler: ptr::null_mut(),
                 size: (width, height),
                 pts: 0,
             };
@@ -77,6 +74,12 @@ impl Encoder {
             c.pix_fmt = ff::AVPixelFormat::AV_PIX_FMT_YUV420P;
             c.time_base = ff::AVRational { num: 1, den: 1000 };
             c.max_b_frames = 0;
+            // ffmpeg defaults to one thread, zerolatency then slices each picture across these.
+            c.thread_count = 0;
+            c.color_primaries = ff::AVColorPrimaries::AVCOL_PRI_BT709;
+            c.color_trc = ff::AVColorTransferCharacteristic::AVCOL_TRC_BT709;
+            c.colorspace = ff::AVColorSpace::AVCOL_SPC_BT709;
+            c.color_range = ff::AVColorRange::AVCOL_RANGE_MPEG;
             // A lost picture is repaired by a requested keyframe, this only bounds a bad stream.
             c.gop_size = 3600;
 
@@ -99,36 +102,28 @@ impl Encoder {
                 ff::av_frame_get_buffer(encoder.picture, 0),
             )?;
 
-            encoder.scaler = ff::sws_getContext(
-                width as c_int,
-                height as c_int,
-                ff::AVPixelFormat::AV_PIX_FMT_BGR0,
-                width as c_int,
-                height as c_int,
-                ff::AVPixelFormat::AV_PIX_FMT_YUV420P,
-                ff::SwsFlags::SWS_POINT as c_int,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                ptr::null(),
-            );
-
-            if encoder.scaler.is_null() {
-                bail!("no BGRX to YUV converter");
-            }
-
             Ok(encoder)
         }
     }
 
-    /// Encodes one BGRX picture, at least `size` large, into an Annex B access unit.
+    /// Encodes one BGRX picture, at least `size` large, into an Annex B access unit. Only the
+    /// `changed` rectangle, as x, y, w, h, is converted again, and all of it when that is `None`.
     pub fn encode(
         &mut self,
         bgrx: &[u8],
         stride: u32,
+        changed: Option<(u32, u32, u32, u32)>,
         keyframe: bool,
         millis: i64,
     ) -> Result<Option<(bool, Vec<u8>)>> {
         let (width, height) = self.size;
+        let (left, top, across, down) = changed.unwrap_or((0, 0, width, height));
+        let region = (
+            (left & !1).min(width) as usize,
+            (top & !1).min(height) as usize,
+            (left + across).next_multiple_of(2).min(width) as usize,
+            (top + down).next_multiple_of(2).min(height) as usize,
+        );
 
         if (stride as usize) < width as usize * 4 || bgrx.len() < stride as usize * height as usize
         {
@@ -141,14 +136,19 @@ impl Encoder {
                 ff::av_frame_make_writable(self.picture),
             )?;
             let p = &mut *self.picture;
-            ff::sws_scale(
-                self.scaler,
-                [bgrx.as_ptr()].as_ptr(),
-                [stride as c_int].as_ptr(),
-                0,
-                height as c_int,
-                p.data.as_ptr(),
-                p.linesize.as_ptr(),
+            let plane = |i: usize, rows: u32| {
+                let len = p.linesize[i] as usize * rows as usize;
+                std::slice::from_raw_parts_mut(p.data[i], len)
+            };
+            to_i420(
+                bgrx,
+                stride as usize,
+                region,
+                [
+                    (plane(0, height), p.linesize[0] as usize),
+                    (plane(1, height / 2), p.linesize[1] as usize),
+                    (plane(2, height / 2), p.linesize[2] as usize),
+                ],
             );
             self.pts = millis.max(self.pts + 1);
             p.pts = self.pts;
@@ -176,4 +176,70 @@ impl Encoder {
             Ok(Some((key, data)))
         }
     }
+}
+
+type Plane<'a> = (&'a mut [u8], usize);
+
+/// BT.709 limited range, chroma averaged over each 2x2 block, for the even-aligned region
+/// x0, y0, x1, y1. swscale has no NEON path for BGRX and took 37 ms a 1080p frame on
+/// Cortex-A720.
+fn to_i420(
+    src: &[u8],
+    stride: usize,
+    (x0, y0, x1, y1): (usize, usize, usize, usize),
+    planes: [Plane<'_>; 3],
+) {
+    const THREADS: usize = 4;
+    let [(luma, ls), (cb, bs), (cr, rs)] = planes;
+    let (first, pairs) = (y0 / 2, (y1 - y0) / 2);
+
+    if pairs == 0 || x0 >= x1 {
+        return;
+    }
+
+    let per = pairs.div_ceil(THREADS);
+
+    thread::scope(|scope| {
+        let chunks = luma[first * 2 * ls..]
+            .chunks_mut(ls * 2 * per)
+            .zip(cb[first * bs..].chunks_mut(bs * per))
+            .zip(cr[first * rs..].chunks_mut(rs * per))
+            .enumerate();
+
+        for (part, ((luma_rows, cb_rows), cr_rows)) in chunks {
+            if part * per >= pairs {
+                break;
+            }
+
+            scope.spawn(move || {
+                for pair in 0..(pairs - part * per).min(per) {
+                    let row = (first + part * per + pair) * 2;
+
+                    for col in (x0..x1).step_by(2) {
+                        let (mut r_sum, mut g_sum, mut b_sum) = (0_i32, 0_i32, 0_i32);
+
+                        for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                            let at = (row + dy) * stride + (col + dx) * 4;
+                            let (blue, green, red) = (
+                                i32::from(src[at]),
+                                i32::from(src[at + 1]),
+                                i32::from(src[at + 2]),
+                            );
+                            luma_rows[(pair * 2 + dy) * ls + col + dx] =
+                                ((47 * red + 157 * green + 16 * blue + 128) >> 8) as u8 + 16;
+                            r_sum += red;
+                            g_sum += green;
+                            b_sum += blue;
+                        }
+
+                        let (red, green, blue) = (r_sum >> 2, g_sum >> 2, b_sum >> 2);
+                        cb_rows[pair * bs + col / 2] =
+                            ((-26 * red - 87 * green + 112 * blue + 128) >> 8) as u8 ^ 0x80;
+                        cr_rows[pair * rs + col / 2] =
+                            ((112 * red - 102 * green - 10 * blue + 128) >> 8) as u8 ^ 0x80;
+                    }
+                }
+            });
+        }
+    });
 }

@@ -19,6 +19,7 @@ use loophole_wire::{Button, Codec, FromAgent, FromClient, PORT};
 use crate::encode::Encoder;
 
 const FRAME: Duration = Duration::from_micros(16_667);
+const MAX_WIDTH: u32 = 2560;
 
 enum Message {
     Display(loophole_display::listener::Event),
@@ -147,7 +148,15 @@ async fn session(
             Some(Message::Client(message)) => match message {
                 FromClient::Keyframe => (pending, keyframe) = (true, true),
                 FromClient::Resize { width, height } => {
-                    if let Err(e) = display.resize(width, height).await {
+                    // Every pixel goes through the CPU twice, so a HiDPI window gets a guest at
+                    // half its size, which loophole scales up.
+                    let (mut across, mut down) = (width, height);
+
+                    while across > MAX_WIDTH {
+                        (across, down) = (across / 2, down / 2);
+                    }
+
+                    if let Err(e) = display.resize(across, down).await {
                         eprintln!("loophole-agent: resizing: {e:#}");
                     }
                 },
@@ -161,6 +170,7 @@ async fn session(
             continue;
         }
 
+        let changed = display.take_dirty();
         let Some(Source::Memory {
             width,
             height,
@@ -170,6 +180,8 @@ async fn session(
         else {
             bail!("QEMU shares its screen as dma-bufs, which need -display dbus with gl=off");
         };
+
+        let mut full = false;
 
         if encoder
             .as_ref()
@@ -183,6 +195,7 @@ async fn session(
             });
             encoder = Some(e);
             keyframe = true;
+            full = true;
 
             if let Some(message) = cursor.take() {
                 let _ = tx.send(message);
@@ -192,7 +205,9 @@ async fn session(
         let e = encoder.as_mut().expect("set above");
         let millis = started.elapsed().as_millis() as i64;
 
-        if let Some((key, unit)) = e.encode(data, *stride, keyframe, millis)? {
+        let region = if full { None } else { changed };
+
+        if let Some((key, unit)) = e.encode(data, *stride, region, keyframe, millis)? {
             let _ = tx.send(FromAgent::Video {
                 keyframe: key,
                 data: unit,
