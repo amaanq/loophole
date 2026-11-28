@@ -10,7 +10,7 @@ use loophole_wire::{Button, FromAgent, FromClient};
 
 use crate::decode::Decoder;
 use crate::input::Input;
-use crate::listener::Event;
+use crate::listener::{CursorShape, Event};
 use crate::proxies::button;
 
 const KEY_LEFTCTRL: u32 = 29;
@@ -136,6 +136,25 @@ impl Session {
                             broken = true;
                             let _ = self.writer.send(FromClient::Keyframe);
                         },
+                    }
+                },
+                FromAgent::Cursor {
+                    width,
+                    height,
+                    hot_x,
+                    hot_y,
+                    data,
+                } => {
+                    let shape = CursorShape {
+                        width: width as i32,
+                        height: height as i32,
+                        hot_x: hot_x as i32,
+                        hot_y: hot_y as i32,
+                        data,
+                    };
+
+                    if self.events.send_blocking(Event::Cursor(shape)).is_err() {
+                        return Ok(());
                     }
                 },
                 FromAgent::Clipboard(text) => {

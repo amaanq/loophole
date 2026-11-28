@@ -177,6 +177,10 @@ impl Injector {
         })
     }
 
+    pub fn pixels_per_point(&self) -> f64 {
+        1.0 / self.scale.0
+    }
+
     fn post(&self, event: Option<CFRetained<CGEvent>>) {
         let Some(event) = event else { return };
         CGEvent::set_flags(Some(&event), self.flags);

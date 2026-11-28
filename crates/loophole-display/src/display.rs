@@ -171,10 +171,6 @@ impl Display {
         }
     }
 
-    pub const fn sends_cursor(&self) -> bool {
-        matches!(self.backend, Backend::Qemu { .. })
-    }
-
     pub fn console(&self) -> Option<&ConsoleProxy<'static>> {
         match &self.backend {
             Backend::Qemu { console, .. } => Some(console),

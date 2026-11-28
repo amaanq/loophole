@@ -22,6 +22,14 @@ pub enum FromAgent {
         data: Vec<u8>,
     },
     Clipboard(String),
+    /// The pointer's image, in video pixels, as straight-alpha BGRA rows.
+    Cursor {
+        width: u32,
+        height: u32,
+        hot_x: u32,
+        hot_y: u32,
+        data: Vec<u8>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,6 +144,22 @@ impl FromAgent {
                 w.flush()
             },
             Self::Clipboard(text) => send(w, 2, text.as_bytes()),
+            Self::Cursor {
+                width,
+                height,
+                hot_x,
+                hot_y,
+                data,
+            } => {
+                let mut p = Vec::with_capacity(16 + data.len());
+
+                for v in [width, height, hot_x, hot_y] {
+                    p.extend_from_slice(&v.to_le_bytes());
+                }
+
+                p.extend_from_slice(data);
+                send(w, 3, &p)
+            },
         }
     }
 
@@ -157,6 +181,25 @@ impl FromAgent {
                 }
             },
             2 => Self::Clipboard(text(payload)?),
+            3 => {
+                let (width, height, hot_x, hot_y) = (f.u32()?, f.u32()?, f.u32()?, f.u32()?);
+                let data = f.0.to_vec();
+
+                if Some(data.len()) != (width as usize).checked_mul(height as usize * 4) {
+                    return Err(invalid(format!(
+                        "a {width}x{height} cursor of {} bytes",
+                        data.len()
+                    )));
+                }
+
+                Self::Cursor {
+                    width,
+                    height,
+                    hot_x,
+                    hot_y,
+                    data,
+                }
+            },
             _ => return Err(invalid(format!("agent message kind {kind}"))),
         })
     }

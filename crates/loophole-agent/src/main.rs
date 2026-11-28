@@ -1,6 +1,8 @@
 #[cfg(target_os = "macos")]
 mod capture;
 #[cfg(target_os = "macos")]
+mod cursor;
+#[cfg(target_os = "macos")]
 mod input;
 #[cfg(target_os = "macos")]
 mod pasteboard;
@@ -16,6 +18,7 @@ fn main() -> anyhow::Result<()> {
     use loophole_wire::{FromAgent, FromClient, PORT};
 
     use crate::capture::Capture;
+    use crate::cursor;
     use crate::input::Injector;
     use crate::pasteboard::Pasteboard;
 
@@ -33,8 +36,9 @@ fn main() -> anyhow::Result<()> {
         });
 
         let capture = Capture::start(tx.clone())?;
-        let _watch = pasteboard.watch(tx);
         let mut injector = Injector::new(capture.size())?;
+        let _cursor = cursor::watch(tx.clone(), injector.pixels_per_point());
+        let _watch = pasteboard.watch(tx);
         let mut reader = BufReader::new(stream);
 
         loop {
