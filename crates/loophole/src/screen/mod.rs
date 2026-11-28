@@ -483,7 +483,7 @@ impl Screen {
     }
 
     fn send_size(this: &Rc<RefCell<Self>>) {
-        let (console, size) = {
+        let (resize, size) = {
             let s = this.borrow();
 
             let (Some(ui), Some(d)) = (s.ui.upgrade(), s.display.as_ref()) else {
@@ -500,13 +500,12 @@ impl Screen {
                 return;
             }
 
-            let Some(console) = d.console() else { return };
-            (console.clone(), size)
+            (d.resize(size.0, size.1), size)
         };
         this.borrow_mut().sent_size = Some(size);
         let _ = slint::spawn_local(async move {
-            if let Err(e) = console.set_ui_info(0, 0, 0, 0, size.0, size.1).await {
-                eprintln!("loophole: resizing the guest desktop: {e}");
+            if let Err(e) = resize.await {
+                eprintln!("loophole: resizing the guest desktop: {e:#}");
             }
         });
     }

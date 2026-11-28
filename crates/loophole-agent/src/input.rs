@@ -234,6 +234,10 @@ impl Injector {
         count
     }
 
+    #[expect(
+        clippy::rest_pattern_accessible_field,
+        reason = "the session loop handles the messages that are not input"
+    )]
     pub fn inject(&mut self, event: &FromClient) {
         match *event {
             FromClient::Key { code, down } => {
@@ -291,7 +295,7 @@ impl Injector {
                     0,
                 ));
             },
-            FromClient::Clipboard(_) | FromClient::Keyframe => {},
+            FromClient::Clipboard(_) | FromClient::Keyframe | FromClient::Resize { .. } => {},
         }
     }
 }

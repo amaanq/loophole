@@ -98,6 +98,12 @@ impl Connection {
         }
     }
 
+    pub fn resize(&self, width: u32, height: u32) -> Result<()> {
+        self.writer
+            .send(FromClient::Resize { width, height })
+            .context("the agent connection is closed")
+    }
+
     pub fn clipboard(&self) -> Clipboard {
         Clipboard(self.writer.clone())
     }

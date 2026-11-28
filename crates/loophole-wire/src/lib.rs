@@ -65,6 +65,11 @@ pub enum FromClient {
     },
     Keyframe,
     Clipboard(String),
+    /// The pixels loophole has room for. The agent switches to the closest display mode.
+    Resize {
+        width: u32,
+        height: u32,
+    },
 }
 
 fn invalid(what: impl Into<String>) -> io::Error {
@@ -237,6 +242,12 @@ impl FromClient {
             },
             Self::Keyframe => send(w, 4, &[]),
             Self::Clipboard(text) => send(w, 5, text.as_bytes()),
+            Self::Resize { width, height } => {
+                let mut p = [0; 8];
+                p[..4].copy_from_slice(&width.to_le_bytes());
+                p[4..].copy_from_slice(&height.to_le_bytes());
+                send(w, 6, &p)
+            },
         }
     }
 
@@ -269,6 +280,10 @@ impl FromClient {
             },
             4 => Self::Keyframe,
             5 => Self::Clipboard(text(payload)?),
+            6 => Self::Resize {
+                width: f.u32()?,
+                height: f.u32()?,
+            },
             _ => return Err(invalid(format!("client message kind {kind}"))),
         })
     }
