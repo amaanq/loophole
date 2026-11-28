@@ -15,7 +15,9 @@ scope.callPackage (
     clippy,
     rustfmt,
     pkg-config,
+    rustPlatform,
     fontconfig,
+    ffmpeg-headless,
     loophole,
     loophole-unwrapped,
   }:
@@ -27,8 +29,12 @@ scope.callPackage (
       clippy
       rustfmt
       pkg-config
+      rustPlatform.bindgenHook
     ];
-    buildInputs = [ fontconfig ];
+    buildInputs = [
+      fontconfig
+      ffmpeg-headless
+    ];
     env = loophole.wrapperEnv // {
       LD_LIBRARY_PATH = lib.makeLibraryPath loophole-unwrapped.runtimeDependencies;
     };

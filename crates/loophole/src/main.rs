@@ -14,7 +14,7 @@ use std::process::ExitCode;
 
 use anyhow::{Context as _, Result, bail};
 use clap::{Parser, Subcommand};
-use loophole_vm::config::Resolution;
+use loophole_vm::config::{Entry, Resolution};
 use loophole_vm::qmp::{self, Qmp};
 use loophole_vm::{Capture, RunPaths, Tools, config, driver_disc, host, run};
 use slint::ComponentHandle as _;
@@ -23,7 +23,7 @@ use slint::winit_030::winit::event_loop::ActiveEventLoop;
 use slint::winit_030::{CustomApplicationHandler, EventResult};
 
 use crate::manager::Manager;
-use crate::screen::{Options, Screen};
+use crate::screen::{Endpoint, Options, Screen};
 pub use crate::ui::{ViewerWindow, VmItem};
 
 #[derive(Parser)]
@@ -129,18 +129,37 @@ pub fn viewer_window() -> Result<ViewerWindow> {
 }
 
 fn view(args: ViewArgs) -> Result<()> {
-    let (qmp, clipboard, display) = match (args.qmp, args.name) {
-        (Some(qmp), _) => (qmp, None, config::Display::default()),
-        (None, Some(name)) => {
-            let cfg = config::load(&name)?;
+    let (endpoint, display) = match (args.qmp, args.name) {
+        (Some(qmp), _) => (
+            Endpoint::Qemu {
+                qmp,
+                clipboard: None,
+            },
+            config::Display::default(),
+        ),
+        (None, Some(name)) => match config::load_entry(&name)? {
+            Entry::Remote(remote) => (
+                Endpoint::Remote(remote),
+                config::Display {
+                    capture: Capture::Never,
+                    ..config::Display::default()
+                },
+            ),
+            Entry::Local(cfg) => {
+                if run::running_pid(&name).is_none() {
+                    bail!("{name} is not running");
+                }
 
-            if run::running_pid(&name).is_none() {
-                bail!("{name} is not running");
-            }
-
-            let run = RunPaths::new(&name);
-            let clipboard = cfg.display.clipboard.then(|| run.clipboard());
-            (run.qmp(), clipboard, cfg.display)
+                let run = RunPaths::new(&name);
+                let clipboard = cfg.display.clipboard.then(|| run.clipboard());
+                (
+                    Endpoint::Qemu {
+                        qmp: run.qmp(),
+                        clipboard,
+                    },
+                    cfg.display,
+                )
+            },
         },
         (None, None) => unreachable!("clap requires one"),
     };
@@ -162,7 +181,7 @@ fn view(args: ViewArgs) -> Result<()> {
     screen.borrow_mut().set_on_gone(|| {
         let _ = slint::quit_event_loop();
     });
-    Screen::attach(&screen, qmp, clipboard);
+    Screen::attach(&screen, endpoint);
 
     if args.fullscreen {
         ui.invoke_toggle_fullscreen();
@@ -182,9 +201,12 @@ fn manage() -> Result<()> {
 }
 
 fn list() {
-    for cfg in config::load_all() {
-        match cfg {
-            Ok(c) => {
+    for entry in config::load_all() {
+        match entry {
+            Ok(Entry::Remote(r)) => {
+                println!("{:20} {:20} {}", r.name, "remote", r.ssh_target());
+            },
+            Ok(Entry::Local(c)) => {
                 let state = run::running_pid(&c.name)
                     .map_or_else(|| "stopped".into(), |pid| format!("running (pid {pid})"));
                 let disk = c

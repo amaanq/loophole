@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::Result;
+use loophole_vm::config::Remote;
 use loophole_vm::qmp::Command;
 use loophole_vm::{Tools, VmConfig, host};
 use slint::winit_030::{WinitWindowAccessor as _, winit};
@@ -94,6 +95,7 @@ pub struct Manager {
     tray_vms: Rc<VecModel<TrayVm>>,
     tools: Result<Tools, String>,
     vms: Vec<Vm>,
+    remotes: Vec<Remote>,
     model: Rc<VecModel<VmItem>>,
     updates: async_channel::Sender<(String, Update)>,
     editor: Editor,
@@ -177,6 +179,7 @@ impl Manager {
                 tray_vms,
                 tools,
                 vms: Vec::new(),
+                remotes: Vec::new(),
                 model,
                 updates: tx,
                 editor,
@@ -235,6 +238,10 @@ impl Manager {
         self.vms.iter().find(|v| v.cfg.name == name)
     }
 
+    fn remote(&self, name: &str) -> Option<&Remote> {
+        self.remotes.iter().find(|r| r.name == name)
+    }
+
     fn message(&self, text: &str) {
         self.list.set_message(text.into());
     }
@@ -261,7 +268,15 @@ impl Manager {
                 paused: v.state == State::Paused,
                 install_media: v.cfg.media.install.is_some(),
                 driver_disc: available && v.cfg.media.driver_disc,
+                remote: false,
             })
+            .chain(self.remotes.iter().map(|r| VmItem {
+                name: r.name.as_str().into(),
+                windows: r.ssh_target().into(),
+                state: "remote".into(),
+                remote: true,
+                ..VmItem::default()
+            }))
             .collect();
         let item = |name: &str| {
             items
@@ -302,6 +317,10 @@ impl Manager {
                     label: label.into(),
                 }
             })
+            .chain(self.remotes.iter().map(|r| TrayVm {
+                name: r.name.as_str().into(),
+                label: format!("{} (remote)", r.name.replace('_', "__")).into(),
+            }))
             .collect();
         let running = self
             .vms

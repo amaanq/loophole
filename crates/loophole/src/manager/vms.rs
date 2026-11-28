@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use loophole_vm::config;
+use loophole_vm::config::{self, Entry};
 use loophole_vm::qmp::{self, Command, Event, Qmp, StatusInfo};
 use loophole_vm::{RunPaths, Tools, VmConfig, run};
 use slint::ComponentHandle as _;
@@ -95,20 +95,29 @@ impl Manager {
     }
 
     fn selected_name(&self) -> Option<String> {
-        usize::try_from(self.list.get_selected())
-            .ok()
-            .and_then(|i| self.vms.get(i))
-            .map(|v| v.cfg.name.clone())
+        let i = usize::try_from(self.list.get_selected()).ok()?;
+
+        self.vms
+            .iter()
+            .map(|v| &v.cfg.name)
+            .chain(self.remotes.iter().map(|r| &r.name))
+            .nth(i)
+            .cloned()
     }
 
     pub(super) fn reload(&mut self, select: Option<&str>) {
         let previous = select.map(String::from).or_else(|| self.selected_name());
         let mut old: Vec<Vm> = std::mem::take(&mut self.vms);
         let mut errors = Vec::new();
+        self.remotes.clear();
 
-        for cfg in config::load_all() {
-            let cfg = match cfg {
-                Ok(c) => c,
+        for entry in config::load_all() {
+            let cfg = match entry {
+                Ok(Entry::Local(c)) => c,
+                Ok(Entry::Remote(r)) => {
+                    self.remotes.push(r);
+                    continue;
+                },
                 Err(e) => {
                     errors.push(format!("{e:#}"));
                     continue;
@@ -139,9 +148,15 @@ impl Manager {
             self.vms.push(vm);
         }
 
+        let names: Vec<&str> = self
+            .vms
+            .iter()
+            .map(|v| v.cfg.name.as_str())
+            .chain(self.remotes.iter().map(|r| r.name.as_str()))
+            .collect();
         let index = previous
-            .and_then(|n| self.vms.iter().position(|v| v.cfg.name == n))
-            .or_else(|| (!self.vms.is_empty()).then_some(0))
+            .and_then(|n| names.iter().position(|&name| name == n))
+            .or_else(|| (!names.is_empty()).then_some(0))
             .map_or(-1, |i| i32::try_from(i).unwrap_or(-1));
         self.list.set_selected(index);
 

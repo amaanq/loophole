@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use loophole_display::keymap::linux_to_qnum;
+use loophole_display::input::Input;
 use loophole_display::proxies::button;
 use loophole_vm::Capture;
 use slint::ComponentHandle as _;
@@ -15,14 +15,6 @@ use slint::winit_030::{EventResult, WinitWindowAccessor as _};
 
 use super::buttons::{Owner, Route};
 use super::{Screen, fit};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Input {
-    Key(u32, bool),
-    Abs(u32, u32),
-    Rel(i32, i32),
-    Button(u32, bool),
-}
 
 pub(super) fn coalesce(
     mut cur: Input,
@@ -400,9 +392,7 @@ impl Screen {
                     return EventResult::Propagate;
                 }
 
-                let qnum = event.physical_key.to_scancode().and_then(linux_to_qnum);
-
-                if let Some(q) = qnum {
+                if let Some(q) = event.physical_key.to_scancode() {
                     if pressed {
                         self.keys_down.insert(q);
                     } else {

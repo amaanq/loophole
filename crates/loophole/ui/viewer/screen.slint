@@ -9,6 +9,7 @@ export component Screen inherits Rectangle {
     in property <length> cursor-w;
     in property <length> cursor-h;
     in property <string> placeholder;
+    in property <bool> host-cursor;
     callback geometry(/* x */ length, /* y */ length, /* width */ length, /* height */ length);
 
     background: black;
@@ -41,7 +42,7 @@ export component Screen inherits Rectangle {
     }
 
     touch := TouchArea {
-        mouse-cursor: none;
+        mouse-cursor: root.host-cursor ? MouseCursor.default : MouseCursor.none;
     }
 
     init => {

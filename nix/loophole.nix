@@ -5,6 +5,7 @@
   autoPatchelfHook,
   pkg-config,
   fontconfig,
+  ffmpeg-headless,
   libGL,
   libxkbcommon,
   wayland,
@@ -32,10 +33,12 @@ rustPlatform.buildRustPackage {
   nativeBuildInputs = [
     autoPatchelfHook
     pkg-config
+    rustPlatform.bindgenHook
   ];
 
   buildInputs = [
     fontconfig
+    ffmpeg-headless
     # libgcc_s, which autoPatchelfHook must find.
     (lib.getLib stdenv.cc.cc)
   ];
