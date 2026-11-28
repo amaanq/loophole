@@ -21,6 +21,7 @@ pub enum FromAgent {
         keyframe: bool,
         data: Vec<u8>,
     },
+    Clipboard(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +56,7 @@ pub enum FromClient {
         dy: i32,
     },
     Keyframe,
+    Clipboard(String),
 }
 
 fn invalid(what: impl Into<String>) -> io::Error {
@@ -110,6 +112,10 @@ impl Fields<'_> {
     }
 }
 
+fn text(payload: Vec<u8>) -> io::Result<String> {
+    String::from_utf8(payload).map_err(|_| invalid("clipboard text is not UTF-8"))
+}
+
 impl FromAgent {
     pub fn write(&self, w: &mut impl Write) -> io::Result<()> {
         match self {
@@ -129,6 +135,7 @@ impl FromAgent {
                 w.write_all(data)?;
                 w.flush()
             },
+            Self::Clipboard(text) => send(w, 2, text.as_bytes()),
         }
     }
 
@@ -149,6 +156,7 @@ impl FromAgent {
                     data: payload,
                 }
             },
+            2 => Self::Clipboard(text(payload)?),
             _ => return Err(invalid(format!("agent message kind {kind}"))),
         })
     }
@@ -185,6 +193,7 @@ impl FromClient {
                 send(w, 3, &p)
             },
             Self::Keyframe => send(w, 4, &[]),
+            Self::Clipboard(text) => send(w, 5, text.as_bytes()),
         }
     }
 
@@ -216,6 +225,7 @@ impl FromClient {
                 dy: f.i32()?,
             },
             4 => Self::Keyframe,
+            5 => Self::Clipboard(text(payload)?),
             _ => return Err(invalid(format!("client message kind {kind}"))),
         })
     }

@@ -38,6 +38,10 @@ impl Screen {
             eprintln!("loophole: {why}");
         }
 
+        if let (Some(text), Some(link)) = (changed.clipboard, &self.clipboard) {
+            link.guest_copied(text);
+        }
+
         if let Some(shape) = changed.cursor {
             self.set_cursor(shape);
         }

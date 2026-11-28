@@ -6,6 +6,7 @@ use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+use loophole_display::agent;
 use loophole_vm::clipboard;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -42,8 +43,13 @@ fn host(job: impl FnOnce(&mut arboard::Clipboard) + Send + 'static) {
     }
 }
 
+enum Guest {
+    Serial(UnixStream),
+    Agent(agent::Clipboard),
+}
+
 struct Shared {
-    stream: UnixStream,
+    guest: Guest,
     last: Mutex<Option<String>>,
 }
 
@@ -56,25 +62,27 @@ impl Shared {
         let mut reader = BufReader::new(reader);
 
         loop {
-            let text = match clipboard::read_text(&mut reader) {
-                Ok(Some(text)) => text,
+            match clipboard::read_text(&mut reader) {
+                Ok(Some(text)) => self.guest_copied(text),
                 Ok(None) => return,
                 Err(e) => {
                     eprintln!("loophole: clipboard: {e}");
                     return;
                 },
-            };
-
-            if self.last().replace(text.clone()).as_ref() == Some(&text) {
-                continue;
             }
-
-            host(move |clipboard| {
-                if let Err(e) = clipboard.set_text(text) {
-                    eprintln!("loophole: clipboard: {e}");
-                }
-            });
         }
+    }
+
+    fn guest_copied(&self, text: String) {
+        if self.last().replace(text.clone()).as_ref() == Some(&text) {
+            return;
+        }
+
+        host(move |clipboard| {
+            if let Err(e) = clipboard.set_text(text) {
+                eprintln!("loophole: clipboard: {e}");
+            }
+        });
     }
 
     fn host_to_guest(&self, text: String) {
@@ -84,9 +92,16 @@ impl Shared {
             return;
         }
 
-        match clipboard::write_text(&mut &self.stream, &text) {
+        let sent = match &self.guest {
+            Guest::Serial(stream) => {
+                clipboard::write_text(&mut &*stream, &text).map_err(Into::into)
+            },
+            Guest::Agent(clipboard) => clipboard.push(&text),
+        };
+
+        match sent {
             Ok(()) => *last = Some(text),
-            Err(e) => eprintln!("loophole: clipboard: {e}"),
+            Err(e) => eprintln!("loophole: clipboard: {e:#}"),
         }
     }
 }
@@ -99,7 +114,7 @@ impl Link {
         stream.set_write_timeout(Some(WRITE_TIMEOUT))?;
         let reader = stream.try_clone()?;
         let shared = Arc::new(Shared {
-            stream,
+            guest: Guest::Serial(stream),
             last: Mutex::new(None),
         });
         let s = shared.clone();
@@ -108,6 +123,17 @@ impl Link {
             .spawn(move || s.guest_to_host(reader))?;
 
         Ok(Self(shared))
+    }
+
+    pub fn agent(clipboard: agent::Clipboard) -> Self {
+        Self(Arc::new(Shared {
+            guest: Guest::Agent(clipboard),
+            last: Mutex::new(None),
+        }))
+    }
+
+    pub fn guest_copied(&self, text: String) {
+        self.0.guest_copied(text);
     }
 
     pub fn push_host(&self) {
@@ -122,6 +148,8 @@ impl Link {
 
 impl Drop for Link {
     fn drop(&mut self) {
-        let _ = self.0.stream.shutdown(Shutdown::Both);
+        if let Guest::Serial(stream) = &self.0.guest {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
     }
 }

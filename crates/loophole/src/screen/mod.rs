@@ -321,9 +321,9 @@ impl Screen {
                     ui.set_host_cursor(!display.sends_cursor());
                 }
 
+                s.clipboard = link.or_else(|| display.clipboard().map(Link::agent));
                 s.display = Some(display);
                 s.input = Some(itx);
-                s.clipboard = link;
                 s.sent_size = None;
                 s.sent_refresh = None;
                 s.shown_key = None;
