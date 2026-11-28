@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { VmItem } from "../state.slint";
-import { StatusDot } from "../components/index.slint";
+import { OsIcon } from "../components/index.slint";
 
 export component Sidebar inherits Rectangle {
     in property <[VmItem]> vms;
@@ -35,7 +35,8 @@ export component Sidebar inherits Rectangle {
                 spacing: 10px;
                 VerticalLayout {
                     alignment: center;
-                    StatusDot {
+                    OsIcon {
+                        os: vm.icon;
                         state: vm.state;
                     }
                 }

@@ -1,12 +1,15 @@
 use anyhow::Result;
 use serde::Deserialize;
 
+use crate::config::Os;
+
 /// A guest on another machine, viewed through the loophole-agent running inside it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Remote {
     #[serde(skip)]
     pub name: String,
+    pub os: Os,
     /// Reached over ssh, so the user's ssh keys and config apply.
     pub host: String,
     #[serde(default)]

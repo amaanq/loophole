@@ -77,7 +77,24 @@ choice! { pub enum NicModel { E1000e = "e1000e", Virtio = "virtio" } default E10
 choice! { pub enum NetBackend { User = "user", Tap = "tap" } default User }
 choice! { pub enum Proto { Tcp = "tcp", Udp = "udp" } default Tcp }
 choice! { pub enum Capture { Auto = "auto", Manual = "manual", Never = "never" } default Auto }
-choice! { pub enum Windows { Eleven = "Windows 11", Ten = "Windows 10" } default Eleven }
+choice! {
+    pub enum Os {
+        Eleven = "Windows 11",
+        Ten = "Windows 10",
+        Fedora = "Fedora",
+        NixOs = "NixOS",
+        Omarchy = "Omarchy",
+        Ubuntu = "Ubuntu",
+        Debian = "Debian",
+        OpenSuse = "openSUSE",
+        Gentoo = "Gentoo",
+        Alpine = "Alpine",
+        FreeBsd = "FreeBSD",
+        Linux = "Linux",
+        MacOs = "macOS",
+    }
+    default Eleven
+}
 
 mod remote;
 
@@ -429,7 +446,7 @@ impl Default for Display {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Guest {
-    pub windows: Windows,
+    pub os: Os,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

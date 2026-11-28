@@ -8,7 +8,7 @@ export enum Picking { closed, disks, pci, usb }
 
 export struct VmEdit {
     name: string,
-    windows: int,
+    os: int,
     sockets: int,
     cores: int,
     threads: int,
@@ -111,7 +111,7 @@ export struct EditOptions {
     backends: [string],
     protos: [string],
     captures: [string],
-    windows: [string],
+    os: [string],
 }
 
 export struct HostDiskItem {

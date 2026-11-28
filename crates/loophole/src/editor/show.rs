@@ -21,7 +21,7 @@ impl Editor {
         ));
         edit.set_vm(VmEdit {
             name: text(cfg.name.as_str()),
-            windows: index(cfg.guest.windows.index()),
+            os: index(cfg.guest.os.index()),
             sockets: int(cfg.cpu.sockets),
             cores: int(cfg.cpu.cores),
             threads: int(cfg.cpu.threads),

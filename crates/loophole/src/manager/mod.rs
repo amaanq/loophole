@@ -5,7 +5,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use anyhow::Result;
-use loophole_vm::config::Remote;
+use loophole_vm::config::{Os, Remote};
 use loophole_vm::qmp::Command;
 use loophole_vm::{Tools, VmConfig, host};
 use slint::winit_030::{WinitWindowAccessor as _, winit};
@@ -108,6 +108,23 @@ pub struct Manager {
 }
 
 const DISC_CHECK: Duration = Duration::from_hours(6);
+
+const fn icon(os: Os) -> &'static str {
+    match os {
+        Os::Eleven | Os::Ten => "windows",
+        Os::Fedora => "fedora",
+        Os::NixOs => "nixos",
+        Os::Omarchy => "omarchy",
+        Os::Ubuntu => "ubuntu",
+        Os::Debian => "debian",
+        Os::OpenSuse => "opensuse",
+        Os::Gentoo => "gentoo",
+        Os::Alpine => "alpine",
+        Os::FreeBsd => "freebsd",
+        Os::Linux => "linux",
+        Os::MacOs => "apple",
+    }
+}
 
 fn summary(cfg: &VmConfig) -> String {
     format!("{} vCPU  {} GiB", cfg.cpu.vcpus(), cfg.memory.size_gib)
@@ -261,7 +278,8 @@ impl Manager {
             .iter()
             .map(|v| VmItem {
                 name: v.cfg.name.as_str().into(),
-                windows: v.cfg.guest.windows.as_str().into(),
+                os: v.cfg.guest.os.as_str().into(),
+                icon: icon(v.cfg.guest.os).into(),
                 state: v.state.as_str().into(),
                 summary: summary(&v.cfg).into(),
                 running: v.state.running(),
@@ -272,7 +290,8 @@ impl Manager {
             })
             .chain(self.remotes.iter().map(|r| VmItem {
                 name: r.name.as_str().into(),
-                windows: r.ssh_target().into(),
+                os: r.ssh_target().into(),
+                icon: icon(r.os).into(),
                 state: "remote".into(),
                 remote: true,
                 ..VmItem::default()

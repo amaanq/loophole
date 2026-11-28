@@ -2,7 +2,7 @@ import { Theme } from "../theme.slint";
 import { Icons } from "../icons.slint";
 import { VmItem } from "../state.slint";
 import {
-    Button, ButtonKind, Confirm, IconButton, Notice, ScrollArea, StatusBar, StatusDot, Tone,
+    Button, ButtonKind, Confirm, IconButton, Notice, ScrollArea, StatusBar, OsIcon, Tone,
 } from "../components/index.slint";
 
 component VmRow inherits Rectangle {
@@ -25,7 +25,8 @@ component VmRow inherits Rectangle {
         spacing: 12px;
         VerticalLayout {
             alignment: center;
-            StatusDot {
+            OsIcon {
+                os: root.vm.icon;
                 state: root.vm.state;
             }
         }
@@ -41,7 +42,7 @@ component VmRow inherits Rectangle {
                 overflow: elide;
             }
             Text {
-                text: root.vm.windows;
+                text: root.vm.os;
                 color: Theme.muted;
                 font-size: Theme.font-xs;
                 overflow: elide;

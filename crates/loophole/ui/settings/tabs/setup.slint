@@ -1,6 +1,6 @@
 import { Icons } from "../../icons.slint";
 import { Edit } from "../state.slint";
-import { Card, CardFlow, FormRow, Segmented, TextField } from "../../components/index.slint";
+import { Card, CardFlow, FormRow, Select, TextField } from "../../components/index.slint";
 
 export component SetupTab inherits CardFlow {
     Card {
@@ -15,11 +15,11 @@ export component SetupTab inherits CardFlow {
             }
         }
         FormRow {
-            label: "Version";
+            label: "System";
             icon: Icons.app-window;
-            Segmented {
-                model: Edit.options.windows;
-                current-index <=> Edit.vm.windows;
+            Select {
+                model: Edit.options.os;
+                current-index <=> Edit.vm.os;
             }
         }
     }
