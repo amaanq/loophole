@@ -5,7 +5,7 @@ use std::time::Duration;
 use loophole_vm::argv::{DRIVER_DRIVE, INSTALL_DRIVE};
 use loophole_vm::qmp::{Command, KeyValue};
 use loophole_vm::{Capture, RunPaths, VmConfig};
-use slint::{CloseRequestResponse, ComponentHandle as _};
+use slint::{CloseRequestResponse, ComponentHandle as _, ModelRc};
 
 use super::{Manager, State, Target, Viewer, present};
 use crate::screen::{Endpoint, Options, Screen};
@@ -27,26 +27,39 @@ fn close(viewer: Viewer) {
 
 impl Manager {
     pub fn close_viewers(&self) {
-        for v in &self.viewers {
+        if let Some(v) = &self.viewer {
             Screen::detach(&v.screen);
         }
     }
 
     pub(super) fn open_viewer(this: &Rc<RefCell<Self>>, name: &str) {
         let shown = {
-            let m = this.borrow();
+            let mut m = this.borrow_mut();
 
             if m.vm(name).is_none() && m.remote(name).is_none() {
                 return;
             }
 
-            m.viewers
-                .iter()
-                .find(|v| v.name == name)
-                .map(|v| v.ui.clone_strong())
+            m.viewer.as_mut().map(|v| {
+                let switched = (v.name != name).then(|| {
+                    name.clone_into(&mut v.name);
+                    v.attached = false;
+                    v.ui.set_vm_name(name.into());
+                    v.ui.set_message("".into());
+                    v.screen.clone()
+                });
+
+                (v.ui.clone_strong(), switched)
+            })
         };
 
-        if let Some(ui) = shown {
+        if let Some((ui, switched)) = shown {
+            if let Some(screen) = switched {
+                Screen::detach(&screen);
+                this.borrow().refresh_model();
+                Self::sync(this);
+            }
+
             present(ui.window());
             return;
         }
@@ -60,14 +73,14 @@ impl Manager {
         };
 
         ui.set_vm_name(name.into());
+        ui.set_vms(ModelRc::from(this.borrow().model.clone()));
         let screen = Screen::install(&ui, Options::default());
 
         let weak = Rc::downgrade(this);
-        let owned = name.to_owned();
         screen.borrow_mut().set_on_gone(move || {
             let Some(m) = weak.upgrade() else { return };
 
-            if let Some(v) = m.borrow_mut().viewers.iter_mut().find(|v| v.name == owned) {
+            if let Some(v) = m.borrow_mut().viewer.as_mut() {
                 v.attached = false;
             }
 
@@ -81,10 +94,13 @@ impl Manager {
 
         macro_rules! on_vm {
             ($setter:ident, |$m:ident, $vm:ident $(, $arg:ident)*| $body:expr) => {{
-                let owned = name.to_owned();
                 on!(this, ui, $setter, |$m $(, $arg)*| {
-                    let $vm = owned.as_str();
-                    $body
+                    let current = $m.borrow().viewer.as_ref().map(|v| v.name.clone());
+
+                    if let Some(current) = current {
+                        let $vm = current.as_str();
+                        $body
+                    }
                 });
             }};
         }
@@ -126,11 +142,12 @@ impl Manager {
             Target::Vm(vm.to_owned())
         ));
 
+        on!(this, ui, on_select, |m, vm| Self::open_viewer(&m, &vm));
+
         let weak = Rc::downgrade(this);
-        let owned = name.to_owned();
         ui.window().on_close_requested(move || {
             if let Some(m) = weak.upgrade() {
-                let viewer = m.borrow_mut().take_viewer(&owned);
+                let viewer = m.borrow_mut().viewer.take();
 
                 if let Some(viewer) = viewer {
                     close(viewer);
@@ -142,7 +159,7 @@ impl Manager {
 
         {
             let mut m = this.borrow_mut();
-            m.viewers.push(Viewer {
+            m.viewer = Some(Viewer {
                 name: name.to_owned(),
                 ui: ui.clone_strong(),
                 screen,
@@ -154,13 +171,10 @@ impl Manager {
         Self::sync(this);
     }
 
-    fn take_viewer(&mut self, name: &str) -> Option<Viewer> {
-        let i = self.viewers.iter().position(|v| v.name == name)?;
-        Some(self.viewers.remove(i))
-    }
-
     pub(super) fn close_viewer(&mut self, name: &str) {
-        if let Some(viewer) = self.take_viewer(name) {
+        if self.viewer.as_ref().is_some_and(|v| v.name == name)
+            && let Some(viewer) = self.viewer.take()
+        {
             let _ = viewer.ui.hide();
             close(viewer);
         }
@@ -174,38 +188,36 @@ impl Manager {
             let mut m = this.borrow_mut();
             let m = &mut *m;
 
-            for v in &mut m.viewers {
+            if let Some(v) = &mut m.viewer {
                 if let Some(remote) = m.remotes.iter().find(|r| r.name == v.name) {
                     if !v.attached {
                         remote_attach.push((v.screen.clone(), remote.clone()));
                         v.attached = true;
                     }
+                } else {
+                    let vm = m.vms.iter().find(|vm| vm.cfg.name == v.name);
+                    let state = vm.map_or(State::Stopped, |vm| vm.state);
 
-                    continue;
-                }
-
-                let vm = m.vms.iter().find(|vm| vm.cfg.name == v.name);
-                let state = vm.map_or(State::Stopped, |vm| vm.state);
-
-                if state.running() && !v.attached {
-                    if let Some(vm) = vm {
-                        attach.push((v.screen.clone(), vm.cfg.clone()));
-                    }
-                } else if !state.running() && v.attached {
-                    detach.push(v.screen.clone());
-                }
-
-                v.attached = state.running();
-
-                if !v.attached {
-                    v.ui.set_placeholder(
-                        if state == State::Starting {
-                            format!("Starting {}…", v.name)
-                        } else {
-                            format!("{} is not running", v.name)
+                    if state.running() && !v.attached {
+                        if let Some(vm) = vm {
+                            attach.push((v.screen.clone(), vm.cfg.clone()));
                         }
-                        .into(),
-                    );
+                    } else if !state.running() && v.attached {
+                        detach.push(v.screen.clone());
+                    }
+
+                    v.attached = state.running();
+
+                    if !v.attached {
+                        v.ui.set_placeholder(
+                            if state == State::Starting {
+                                format!("Starting {}…", v.name)
+                            } else {
+                                format!("{} is not running", v.name)
+                            }
+                            .into(),
+                        );
+                    }
                 }
             }
         }

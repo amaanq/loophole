@@ -90,7 +90,7 @@ pub struct Manager {
     list: VmListWindow,
     settings: SettingsWindow,
     about: AboutWindow,
-    viewers: Vec<Viewer>,
+    viewer: Option<Viewer>,
     tray: TrayIcon,
     tray_vms: Rc<VecModel<TrayVm>>,
     tools: Result<Tools, String>,
@@ -174,7 +174,7 @@ impl Manager {
                 list: list.clone_strong(),
                 settings: settings.clone_strong(),
                 about: about.clone_strong(),
-                viewers: Vec::new(),
+                viewer: None,
                 tray: tray.clone_strong(),
                 tray_vms,
                 tools,
@@ -249,7 +249,7 @@ impl Manager {
     fn vm_message(&self, name: &str, text: &str) {
         self.message(text);
 
-        if let Some(v) = self.viewers.iter().find(|v| v.name == name) {
+        if let Some(v) = self.viewer.as_ref().filter(|v| v.name == name) {
             v.ui.set_message(text.into());
         }
     }
@@ -286,7 +286,7 @@ impl Manager {
                 .unwrap_or_default()
         };
 
-        for v in &self.viewers {
+        if let Some(v) = &self.viewer {
             v.ui.set_vm(item(&v.name));
             v.ui.set_driver_disc_available(available);
         }
