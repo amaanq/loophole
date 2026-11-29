@@ -62,7 +62,7 @@ pub struct Display {
     pub y0_top: bool,
     pub serial: u64,
     pub updates: u32,
-    /// The part of a memory frame changed since the last `take_dirty`, as x, y, w, h.
+    /// The part of the frame changed since the last `take_dirty`, as x, y, w, h.
     dirty: Option<(u32, u32, u32, u32)>,
 }
 
@@ -247,6 +247,7 @@ impl Display {
                 };
                 let key = buf.key();
                 self.source = Some(Source::Dmabuf { buf, key });
+                self.dirty = Some((0, 0, width, height));
                 self.y0_top = y0_top;
                 self.updates += 1;
                 self.serial += 1;
@@ -297,6 +298,9 @@ impl Display {
                         let clamp = |v: i32| u32::try_from(v).unwrap_or(0);
                         self.mark_dirty(clamp(x), clamp(y), clamp(w), clamp(h));
                     }
+                } else if let Some(Source::Dmabuf { .. }) = self.source {
+                    let clamp = |v: i32| u32::try_from(v).unwrap_or(0);
+                    self.mark_dirty(clamp(x), clamp(y), clamp(w), clamp(h));
                 }
 
                 self.updates += 1;

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use async_channel::{Receiver, Sender};
 use async_io::Timer;
 use futures_lite::future;
@@ -17,6 +17,7 @@ use loophole_vm::qmp;
 use loophole_wire::{Button, Codec, FromAgent, FromClient, PORT, clipboard};
 
 use crate::encode::Encoder;
+use crate::readback::Readback;
 
 const FRAME: Duration = Duration::from_micros(16_667);
 const MAX_WIDTH: u32 = 2560;
@@ -167,6 +168,7 @@ async fn session(
     let mut offered: Option<String> = None;
     let started = Instant::now();
     let mut encoder: Option<Encoder> = None;
+    let mut readback: Option<Readback> = None;
     let mut cursor = None;
     let mut last = started;
     let (mut pending, mut keyframe) = (false, false);
@@ -262,23 +264,18 @@ async fn session(
         }
 
         let changed = display.take_dirty();
-        let Some(Source::Memory {
-            width,
-            height,
-            stride,
-            data,
-        }) = &display.source
-        else {
-            bail!("QEMU shares its screen as dma-bufs, which need -display dbus with gl=off");
+        let Some(source) = &display.source else {
+            pending = false;
+            continue;
         };
-
+        let (width, height) = source.size();
         let mut full = false;
 
         if encoder
             .as_ref()
             .is_none_or(|e| e.size != (width & !1, height & !1))
         {
-            let e = Encoder::new(*width, *height)?;
+            let e = Encoder::new(width, height)?;
             let _ = tx.send(FromAgent::Hello {
                 width: e.size.0,
                 height: e.size.1,
@@ -298,7 +295,19 @@ async fn session(
 
         let region = if full { None } else { changed };
 
-        if let Some((key, unit)) = e.encode(data, *stride, region, keyframe, millis)? {
+        match source {
+            Source::Memory { stride, data, .. } => e.convert(data, *stride, region)?,
+            Source::Dmabuf { buf, key } => {
+                let readback = match &mut readback {
+                    Some(r) => r,
+                    None => readback.insert(Readback::new()?),
+                };
+                let size = e.size;
+                readback.read(*key, buf, display.y0_top, size, e.planes()?)?;
+            },
+        }
+
+        if let Some((key, unit)) = e.encode(keyframe, millis)? {
             let _ = tx.send(FromAgent::Video {
                 keyframe: key,
                 data: unit,

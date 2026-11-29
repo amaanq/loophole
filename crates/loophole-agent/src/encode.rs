@@ -106,16 +106,36 @@ impl Encoder {
         }
     }
 
-    /// Encodes one BGRX picture, at least `size` large, into an Annex B access unit. Only the
-    /// `changed` rectangle, as x, y, w, h, is converted again, and all of it when that is `None`.
-    pub fn encode(
+    /// The picture's Y, U and V planes for the next `encode`. `av_frame_make_writable` keeps
+    /// what they held, so an unchanged region stays converted.
+    pub fn planes(&mut self) -> Result<[Plane<'_>; 3]> {
+        let (_, height) = self.size;
+
+        unsafe {
+            check(
+                "av_frame_make_writable",
+                ff::av_frame_make_writable(self.picture),
+            )?;
+            let p = &*self.picture;
+            let plane = |i: usize, rows: u32| {
+                let len = p.linesize[i] as usize * rows as usize;
+                (
+                    std::slice::from_raw_parts_mut(p.data[i], len),
+                    p.linesize[i] as usize,
+                )
+            };
+            Ok([plane(0, height), plane(1, height / 2), plane(2, height / 2)])
+        }
+    }
+
+    /// Converts the `changed` rectangle of a BGRX picture, at least `size` large, as x, y, w, h,
+    /// and all of it when that is `None`.
+    pub fn convert(
         &mut self,
         bgrx: &[u8],
         stride: u32,
         changed: Option<(u32, u32, u32, u32)>,
-        keyframe: bool,
-        millis: i64,
-    ) -> Result<Option<(bool, Vec<u8>)>> {
+    ) -> Result<()> {
         let (width, height) = self.size;
         let (left, top, across, down) = changed.unwrap_or((0, 0, width, height));
         let region = (
@@ -130,26 +150,14 @@ impl Encoder {
             bail!("a {} byte picture for {width}x{height}", bgrx.len());
         }
 
+        to_i420(bgrx, stride as usize, region, self.planes()?);
+        Ok(())
+    }
+
+    /// Encodes the planes into an Annex B access unit.
+    pub fn encode(&mut self, keyframe: bool, millis: i64) -> Result<Option<(bool, Vec<u8>)>> {
         unsafe {
-            check(
-                "av_frame_make_writable",
-                ff::av_frame_make_writable(self.picture),
-            )?;
             let p = &mut *self.picture;
-            let plane = |i: usize, rows: u32| {
-                let len = p.linesize[i] as usize * rows as usize;
-                std::slice::from_raw_parts_mut(p.data[i], len)
-            };
-            to_i420(
-                bgrx,
-                stride as usize,
-                region,
-                [
-                    (plane(0, height), p.linesize[0] as usize),
-                    (plane(1, height / 2), p.linesize[1] as usize),
-                    (plane(2, height / 2), p.linesize[2] as usize),
-                ],
-            );
             self.pts = millis.max(self.pts + 1);
             p.pts = self.pts;
             p.pict_type = if keyframe {
@@ -178,7 +186,7 @@ impl Encoder {
     }
 }
 
-type Plane<'a> = (&'a mut [u8], usize);
+pub type Plane<'a> = (&'a mut [u8], usize);
 
 /// BT.709 limited range, chroma averaged over each 2x2 block, for the even-aligned region
 /// x0, y0, x1, y1. swscale has no NEON path for BGRX and took 37 ms a 1080p frame on
