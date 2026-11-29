@@ -89,6 +89,8 @@ fn main() -> anyhow::Result<()> {
 mod encode;
 #[cfg(target_os = "linux")]
 mod qemu;
+#[cfg(target_os = "linux")]
+mod readback;
 
 #[cfg(target_os = "linux")]
 fn main() -> anyhow::Result<()> {

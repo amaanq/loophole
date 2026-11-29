@@ -2649,6 +2649,8 @@ dependencies = [
  "dispatch2",
  "ffmpeg-sys-next",
  "futures-lite",
+ "glow",
+ "khronos-egl",
  "loophole-display",
  "loophole-vm",
  "loophole-wire",
