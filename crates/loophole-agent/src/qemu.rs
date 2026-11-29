@@ -263,6 +263,9 @@ async fn session(
             continue;
         }
 
+        // Frames start a FRAME apart, so the work on one overlaps the wait for the next.
+        let began = Instant::now();
+
         let changed = display.take_dirty();
         let Some(source) = &display.source else {
             pending = false;
@@ -314,7 +317,7 @@ async fn session(
             });
         }
 
-        (pending, keyframe, last) = (false, false, Instant::now());
+        (pending, keyframe, last) = (false, false, began);
     }
 }
 
