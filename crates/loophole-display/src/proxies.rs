@@ -37,9 +37,13 @@ pub trait Console {
     fn kind(&self) -> zbus::Result<String>;
 }
 
+// QEMU answers input on its main loop, behind virgl's rendering, about 60 ms a call on ovrag, so
+// waiting for each answer queued input for seconds.
 #[zbus::proxy(default_service = "org.qemu", interface = "org.qemu.Display1.Keyboard")]
 pub trait Keyboard {
+    #[zbus(no_reply)]
     fn press(&self, keycode: u32) -> zbus::Result<()>;
+    #[zbus(no_reply)]
     fn release(&self, keycode: u32) -> zbus::Result<()>;
 }
 
@@ -55,9 +59,13 @@ pub mod button {
 
 #[zbus::proxy(default_service = "org.qemu", interface = "org.qemu.Display1.Mouse")]
 pub trait Mouse {
+    #[zbus(no_reply)]
     fn press(&self, button: u32) -> zbus::Result<()>;
+    #[zbus(no_reply)]
     fn release(&self, button: u32) -> zbus::Result<()>;
+    #[zbus(no_reply)]
     fn set_abs_position(&self, x: u32, y: u32) -> zbus::Result<()>;
+    #[zbus(no_reply)]
     fn rel_motion(&self, dx: i32, dy: i32) -> zbus::Result<()>;
 }
 

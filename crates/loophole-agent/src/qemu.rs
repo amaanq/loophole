@@ -227,28 +227,44 @@ async fn session(
                     let _ = tx.send(message);
                 }
             },
-            Some(Message::Client(message)) => match message {
-                FromClient::Keyframe => (pending, keyframe) = (true, true),
-                FromClient::Resize { width, height } => {
-                    // Every pixel goes through the CPU twice, so a HiDPI window gets a guest at
-                    // half its size, which loophole scales up.
-                    let (mut across, mut down) = (width, height);
+            Some(Message::Client(first)) => {
+                // Each input waits on QEMU's main thread, which also runs virgl, so pointer
+                // moves pile up faster than they drain. Only the last of a run is sent.
+                let mut batch = vec![first];
+                batch.extend(std::iter::from_fn(|| client.try_recv().ok()));
+                let mut batch = batch.into_iter().peekable();
 
-                    while across > MAX_WIDTH {
-                        (across, down) = (across / 2, down / 2);
+                while let Some(message) = batch.next() {
+                    if matches!(message, FromClient::Pointer { .. })
+                        && matches!(batch.peek(), Some(FromClient::Pointer { .. }))
+                    {
+                        continue;
                     }
 
-                    if let Err(e) = display.resize(across, down).await {
-                        eprintln!("loophole-agent: resizing: {e:#}");
+                    match message {
+                        FromClient::Keyframe => (pending, keyframe) = (true, true),
+                        FromClient::Resize { width, height } => {
+                            // Every pixel goes through the CPU twice, so a HiDPI window gets a
+                            // guest at half its size, which loophole scales up.
+                            let (mut across, mut down) = (width, height);
+
+                            while across > MAX_WIDTH {
+                                (across, down) = (across / 2, down / 2);
+                            }
+
+                            if let Err(e) = display.resize(across, down).await {
+                                eprintln!("loophole-agent: resizing: {e:#}");
+                            }
+                        },
+                        FromClient::Clipboard(text) => {
+                            if let Some((guest, _)) = &guest {
+                                guest.offer(&text);
+                                offered = Some(text);
+                            }
+                        },
+                        input => inject(&mut sink, input).await?,
                     }
-                },
-                FromClient::Clipboard(text) => {
-                    if let Some((guest, _)) = &guest {
-                        guest.offer(&text);
-                        offered = Some(text);
-                    }
-                },
-                input => inject(&mut sink, input).await?,
+                }
             },
             // loophole reads the Hello first.
             Some(Message::GuestCopied(text)) => {
