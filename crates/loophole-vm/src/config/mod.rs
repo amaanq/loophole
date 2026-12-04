@@ -172,6 +172,9 @@ impl Cpu {
 pub struct Memory {
     pub size_gib: u32,
     pub hugepages: HugePages,
+    /// A virtio balloon that hands RAM the guest frees back to the host. Linux reports freed
+    /// pages, while Windows' balloon driver keeps every page it has touched.
+    pub free_page_reporting: bool,
 }
 
 impl Default for Memory {
@@ -179,6 +182,7 @@ impl Default for Memory {
         Self {
             size_gib: 16,
             hugepages: HugePages::Off,
+            free_page_reporting: false,
         }
     }
 }
