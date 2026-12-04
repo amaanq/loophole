@@ -174,9 +174,10 @@ impl Session {
 }
 
 /// Reaches the agent through ssh, which brings its own login and encryption. Blocks until the
-/// agent has said hello.
+/// agent has said hello. `options` go to ssh before the target.
 pub fn connect(
     target: &str,
+    options: &[String],
     port: u16,
     swap_ctrl_cmd: bool,
 ) -> Result<(Connection, Receiver<Event>)> {
@@ -192,6 +193,7 @@ pub fn connect(
         ])
         .arg("-W")
         .arg(format!("127.0.0.1:{port}"))
+        .args(options)
         .arg(target)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
