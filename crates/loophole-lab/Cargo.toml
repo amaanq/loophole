@@ -15,6 +15,7 @@ glow = "0.18"
 khronos-egl = { version = "6", features = ["dynamic"] }
 loophole-display = { path = "../loophole-display" }
 loophole-vm = { path = "../loophole-vm" }
+loophole-wire = { path = "../loophole-wire" }
 png = "0.18"
 rustix = { version = "1", features = ["fs", "process", "rand", "system"] }
 serde = { version = "1", features = ["derive"] }

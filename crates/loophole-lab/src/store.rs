@@ -32,8 +32,7 @@ pub fn now() -> u64 {
 pub struct Platform {
     #[serde(skip)]
     pub name: String,
-    /// The loophole VM whose disk is the golden image.
-    pub vm: String,
+    pub guest: Guest,
     /// The guest account for ssh and `exec --gui`.
     pub user: String,
     /// The private key that account accepts.
@@ -41,6 +40,54 @@ pub struct Platform {
     pub max: usize,
     #[serde(default)]
     pub collect: Vec<String>,
+    pub backend: Backend,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Guest {
+    Windows,
+    Linux,
+    Macos,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Backend {
+    /// A loophole VM on this host.
+    Loophole {
+        vm: String,
+    },
+    Qemu(QemuGolden),
+    Tart(TartGolden),
+}
+
+/// A QEMU VM on another host, started there by a script. Its directory holds the disk and UEFI
+/// variables, and `golden` freezes them as `golden.qcow2` and `golden.vars` beside them.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct QemuGolden {
+    pub host: String,
+    pub dir: String,
+    pub disk: String,
+    pub vars: String,
+    pub qemu_img: String,
+    /// Boots a lease from `$LAB_DIR/disk.qcow2` and `$LAB_DIR/vars.fd`, with QMP on
+    /// `$LAB_DIR/qmp.sock` and the guest's ssh on 127.0.0.1:`$LAB_SSH`.
+    pub start: String,
+    /// Runs loophole-agent on `$LAB_DIR/qmp.sock`, listening on `$LAB_AGENT`.
+    pub agent: String,
+}
+
+/// A Tart VM on a Mac. `golden` clones it to `lab-PLATFORM`, and leases clone that.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TartGolden {
+    pub host: String,
+    pub vm: String,
+    pub tart: String,
+    /// The host interface clones bridge to, so their sshd and agent are reachable from here.
+    pub bridge: String,
 }
 
 impl Platform {
@@ -76,14 +123,42 @@ pub struct Screen {
     pub scale: f64,
 }
 
+/// Where a lease's VM runs.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Place {
+    /// A loophole VM named after the lease, on this host.
+    Local,
+    /// QEMU in the user units `loophole-lab-ID` and `loophole-lab-ID-agent` on `host`, with its
+    /// files in `dir` and loophole-agent on `agent`.
+    Qemu {
+        host: String,
+        dir: String,
+        agent: u16,
+    },
+    Tart {
+        host: String,
+        tart: String,
+    },
+}
+
+/// How ssh reaches the guest.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Target {
+    pub jump: Option<String>,
+    pub address: String,
+    pub port: u16,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Lease {
     pub id: String,
     pub platform: String,
-    pub host: String,
+    pub guest: Guest,
+    pub place: Place,
     pub user: String,
     pub identity: PathBuf,
-    pub ssh: u16,
+    pub ssh: Target,
     pub created: u64,
     /// The lease ends at this time, active or not.
     pub expires: u64,
@@ -92,6 +167,8 @@ pub struct Lease {
     pub screen: Screen,
     /// Guest ports forwarded to host ports on 127.0.0.1.
     pub forwards: BTreeMap<u16, u16>,
+    /// The ssh processes carrying forwards to a guest on another host.
+    pub tunnels: Vec<i32>,
     pub collect: Vec<String>,
 }
 

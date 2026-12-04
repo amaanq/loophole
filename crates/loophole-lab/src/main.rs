@@ -2,12 +2,12 @@
 //! stdout, or `{"error": ...}` with exit status 1. See docs/lab.md.
 
 mod guest;
+mod remote;
 mod screen;
 mod store;
 mod vm;
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -18,7 +18,7 @@ use loophole_vm::{Tools, config, run};
 use serde::Serialize;
 
 use crate::screen::Gesture;
-use crate::store::{Lease, Lock, Platform, Screen, Store};
+use crate::store::{Backend, Lease, Lock, Place, Platform, Screen, Store, Target};
 
 #[derive(Parser)]
 #[command(
@@ -40,7 +40,7 @@ enum Cmd {
         #[arg(long, value_parser = store::parse_duration)]
         ttl: Option<Duration>,
     },
-    /// List the live leases on this host
+    /// List the live leases
     List,
     /// Push a lease's idle deadline forward
     Heartbeat { id: String },
@@ -103,7 +103,7 @@ fn parse_env(text: &str) -> Result<(String, String), String> {
 struct Leased<'a> {
     id: &'a str,
     platform: &'a str,
-    host: &'a str,
+    host: String,
     expires: u64,
     idle_expires: u64,
     screen: Screen,
@@ -117,12 +117,23 @@ impl<'a> From<&'a Lease> for Leased<'a> {
             .iter()
             .map(|(guest, host)| (guest.to_string(), *host))
             .collect();
-        ports.insert("ssh".into(), lease.ssh);
+
+        match lease.place {
+            Place::Local => ports.insert("ssh".into(), lease.ssh.port),
+            Place::Qemu { .. } | Place::Tart { .. } => ports
+                .remove("22")
+                .and_then(|ssh| ports.insert("ssh".into(), ssh)),
+        };
+
+        let host = match &lease.place {
+            Place::Local => hostname(),
+            Place::Qemu { host, .. } | Place::Tart { host, .. } => host.clone(),
+        };
 
         Self {
             id: &lease.id,
             platform: &lease.platform,
-            host: &lease.host,
+            host,
             expires: lease.expires,
             idle_expires: lease.idle_expires,
             screen: lease.screen,
@@ -133,7 +144,7 @@ impl<'a> From<&'a Lease> for Leased<'a> {
 
 #[derive(Serialize)]
 struct Frozen {
-    base: PathBuf,
+    base: String,
 }
 
 #[derive(Serialize)]
@@ -198,6 +209,68 @@ fn touched(store: &Store, lock: &Lock, id: &str) -> Result<Lease> {
     Ok(lease)
 }
 
+fn alive(lease: &Lease) -> Result<bool> {
+    match &lease.place {
+        Place::Local => Ok(run::running_pid(&lease.id).is_some()),
+        Place::Qemu { host, .. } => remote::qemu_alive(host, &lease.id),
+        Place::Tart { host, .. } => remote::tart_alive(host, &lease.id),
+    }
+}
+
+fn destroy(lease: &Lease) -> Result<()> {
+    for &pid in &lease.tunnels {
+        guest::close_tunnel(pid);
+    }
+
+    match &lease.place {
+        Place::Local => vm::destroy(&lease.id),
+        Place::Qemu { host, dir, .. } => remote::qemu_destroy(host, &lease.id, dir),
+        Place::Tart { host, tart } => remote::tart_destroy(host, tart, &lease.id),
+    }
+}
+
+/// Starts the clone a lease record describes, and fills in where it runs.
+fn boot(platform: &Platform, lease: &mut Lease) -> Result<()> {
+    match &platform.backend {
+        Backend::Loophole { vm } => {
+            let golden = config::load(vm)?;
+            let tools = Tools::from_env()?;
+            let (cfg, ssh) = vm::clone(&golden, &tools, &lease.id)?;
+            lease.ssh.port = ssh;
+            run::start(&cfg, &tools).map(drop)
+        },
+        Backend::Qemu(golden) => {
+            // Set first, so a failed boot still cleans up on the host.
+            lease.place = Place::Qemu {
+                host: golden.host.clone(),
+                dir: remote::qemu_dir(&lease.id),
+                agent: 0,
+            };
+            let booted = remote::qemu_boot(golden, &lease.id)?;
+
+            if let Place::Qemu { agent, .. } = &mut lease.place {
+                *agent = booted.agent;
+            }
+
+            lease.ssh = Target {
+                jump: Some(golden.host.clone()),
+                address: "127.0.0.1".into(),
+                port: booted.ssh,
+            };
+            Ok(())
+        },
+        Backend::Tart(golden) => {
+            lease.place = Place::Tart {
+                host: golden.host.clone(),
+                tart: golden.tart.clone(),
+            };
+            lease.ssh.address = remote::tart_boot(golden, &platform.name, &lease.id)?.to_string();
+            lease.ssh.port = 22;
+            Ok(())
+        },
+    }
+}
+
 fn lease(store: &Store, platform: &str, ttl: Option<Duration>) -> Result<String> {
     let platform = Platform::load(platform)?;
     let ttl = ttl.unwrap_or(store::DEFAULT_TTL);
@@ -206,10 +279,7 @@ fn lease(store: &Store, platform: &str, ttl: Option<Duration>) -> Result<String>
         bail!("--ttl is at most {} min", store::MAX_TTL.as_secs() / 60);
     }
 
-    let golden = config::load(&platform.vm)?;
-    let tools = Tools::from_env()?;
-
-    let (lease, cfg) = {
+    let mut lease = {
         let lock = store.lock()?;
         let live = store
             .all(&lock)?
@@ -227,17 +297,20 @@ fn lease(store: &Store, platform: &str, ttl: Option<Duration>) -> Result<String>
 
         let mut tag = [0_u8; 2];
         rustix::rand::getrandom(&mut tag, rustix::rand::GetRandomFlags::empty())?;
-        let id = format!("{}-{:04x}", platform.prefix(), u16::from_le_bytes(tag));
-        let (cfg, ssh) = vm::clone(&golden, &tools, &id)?;
         let now = store::now();
 
         let mut lease = Lease {
-            id,
+            id: format!("{}-{:04x}", platform.prefix(), u16::from_le_bytes(tag)),
             platform: platform.name.clone(),
-            host: hostname(),
+            guest: platform.guest,
+            place: Place::Local,
             user: platform.user.clone(),
             identity: platform.identity.clone(),
-            ssh,
+            ssh: Target {
+                jump: None,
+                address: "127.0.0.1".into(),
+                port: 0,
+            },
             created: now,
             expires: now + ttl.as_secs(),
             idle_expires: 0,
@@ -247,25 +320,43 @@ fn lease(store: &Store, platform: &str, ttl: Option<Duration>) -> Result<String>
                 scale: 1.0,
             },
             forwards: BTreeMap::new(),
-            collect: platform.collect,
+            tunnels: Vec::new(),
+            collect: platform.collect.clone(),
         };
         lease.touch();
         store.save(&lock, &lease)?;
-        (lease, cfg)
+        lease
     };
 
-    let booted = run::start(&cfg, &tools)
-        .map(drop)
+    let booted = boot(&platform, &mut lease)
+        .and_then(|()| store.save(&store.lock()?, &lease))
         .and_then(|()| {
-            guest::wait_desktop(&lease, Duration::from_secs(240), &|| {
-                run::running_pid(&lease.id).is_some()
+            guest::wait_desktop(&lease, Duration::from_secs(300), &|| {
+                alive(&lease).unwrap_or(true)
             })
         })
-        .and_then(|()| screen::resize(&lease.id, lease.screen.width, lease.screen.height));
+        .and_then(|()| {
+            let (width, height) = screen::settle(
+                &lease,
+                vm::SCREEN.width,
+                vm::SCREEN.height,
+                Duration::from_secs(60),
+            )?;
+            lease.screen.width = width;
+            lease.screen.height = height;
+
+            if !matches!(lease.place, Place::Local) {
+                let (port, pid) = guest::tunnel(&lease, 22)?;
+                lease.forwards.insert(22, port);
+                lease.tunnels.push(pid);
+            }
+
+            store.save(&store.lock()?, &lease)
+        });
 
     if let Err(e) = booted {
         let lock = store.lock()?;
-        let _ = vm::destroy(&lease.id);
+        let _ = destroy(&lease);
         let _ = store.forget(&lock, &lease.id);
         return Err(e.context(format!("booting {}", lease.id)));
     }
@@ -277,7 +368,7 @@ fn lease(store: &Store, platform: &str, ttl: Option<Duration>) -> Result<String>
 fn release(store: &Store, lock: &Lock, lease: &Lease) -> Result<PathBuf> {
     let artifacts = store.artifacts(&lease.id);
 
-    if run::running_pid(&lease.id).is_some() {
+    if alive(lease).unwrap_or(false) {
         std::fs::create_dir_all(&artifacts)?;
 
         for path in &lease.collect {
@@ -287,7 +378,7 @@ fn release(store: &Store, lock: &Lock, lease: &Lease) -> Result<PathBuf> {
         }
     }
 
-    vm::destroy(&lease.id)?;
+    destroy(lease)?;
     store.forget(lock, &lease.id)?;
     Ok(artifacts)
 }
@@ -297,9 +388,9 @@ fn serve(store: &Store) -> Result<()> {
         let lock = store.lock()?;
 
         for lease in store.all(&lock)? {
-            // A lease's record exists from before QEMU starts, so a young one may just be booting.
-            let booting = store::now() < lease.created + 300;
-            let dead = !booting && run::running_pid(&lease.id).is_none();
+            // A lease's record exists from before its VM starts, so a young one may just be booting.
+            let booting = store::now() < lease.created + 360;
+            let dead = !booting && !alive(&lease).unwrap_or(true);
 
             if !lease.expired() && !dead {
                 continue;
@@ -309,7 +400,7 @@ fn serve(store: &Store) -> Result<()> {
                 Ok(_) => eprintln!(
                     "loophole-lab: reaped {} ({})",
                     lease.id,
-                    if dead { "QEMU exited" } else { "expired" }
+                    if dead { "its VM exited" } else { "expired" }
                 ),
                 Err(e) => eprintln!("loophole-lab: reaping {}: {e:#}", lease.id),
             }
@@ -341,7 +432,13 @@ fn dispatch(command: Cmd) -> Result<String> {
                 bail!("{} has leases out, release them first", platform.name);
             }
 
-            let base = vm::freeze(&config::load(&platform.vm)?, &Tools::from_env()?)?;
+            let base = match &platform.backend {
+                Backend::Loophole { vm } => vm::freeze(&config::load(vm)?, &Tools::from_env()?)?
+                    .to_string_lossy()
+                    .into_owned(),
+                Backend::Qemu(golden) => remote::qemu_freeze(golden)?,
+                Backend::Tart(golden) => remote::tart_freeze(golden, &platform.name)?,
+            };
 
             json(&Frozen { base })
         },
@@ -363,7 +460,7 @@ fn dispatch(command: Cmd) -> Result<String> {
         },
         Cmd::Screenshot { id, out } => {
             let lease = touched(&store, &store.lock()?, &id)?;
-            let picture = screen::grab(&lease.id)?;
+            let picture = screen::grab(&lease)?;
             let path = match out {
                 Some(path) => path,
                 None => store
@@ -381,11 +478,7 @@ fn dispatch(command: Cmd) -> Result<String> {
         },
         Cmd::Input { id, events } => {
             let lease = touched(&store, &store.lock()?, &id)?;
-            screen::input(
-                &lease.id,
-                (lease.screen.width, lease.screen.height),
-                &events,
-            )?;
+            screen::input(&lease, &events)?;
             json(&serde_json::Map::new())
         },
         Cmd::Exec {
@@ -402,14 +495,10 @@ fn dispatch(command: Cmd) -> Result<String> {
                 return json(&Started { started: true });
             }
 
-            let mut line = String::new();
-
-            for (key, value) in &env {
-                let _ = write!(line, "$env:{key} = '{}'; ", value.replace('\'', "''"));
-            }
-
-            line += &command.join(" ");
-            json(&guest::run(&lease, &line)?)
+            json(&guest::run(
+                &lease,
+                &guest::with_env(lease.guest, &env, &command),
+            )?)
         },
         Cmd::Put { id, local, remote } => {
             let lease = touched(&store, &store.lock()?, &id)?;
@@ -429,8 +518,16 @@ fn dispatch(command: Cmd) -> Result<String> {
                 return json(&Forwarded { port: *host });
             }
 
-            let host = vm::free_port()?;
-            screen::forward(&lease.id, host, port)?;
+            let host = if matches!(lease.place, Place::Local) {
+                let host = vm::free_port()?;
+                screen::forward(&lease.id, host, port)?;
+                host
+            } else {
+                let (host, pid) = guest::tunnel(&lease, port)?;
+                lease.tunnels.push(pid);
+                host
+            };
+
             lease.forwards.insert(port, host);
             store.save(&lock, &lease)?;
             json(&Forwarded { port: host })
