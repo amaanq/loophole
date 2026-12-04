@@ -235,7 +235,8 @@ fn boot(platform: &Platform, lease: &mut Lease) -> Result<()> {
         Backend::Loophole { vm } => {
             let golden = config::load(vm)?;
             let tools = Tools::from_env()?;
-            let (cfg, ssh) = vm::clone(&golden, &tools, &lease.id)?;
+            let (cfg, ssh) =
+                vm::clone(&golden, &tools, &lease.id, platform.guest, platform.size())?;
             lease.ssh.port = ssh;
             run::start(&cfg, &tools).map(drop)
         },
@@ -246,7 +247,7 @@ fn boot(platform: &Platform, lease: &mut Lease) -> Result<()> {
                 dir: remote::qemu_dir(&lease.id),
                 agent: 0,
             };
-            let booted = remote::qemu_boot(golden, &lease.id)?;
+            let booted = remote::qemu_boot(golden, &lease.id, platform.size())?;
 
             if let Place::Qemu { agent, .. } = &mut lease.place {
                 *agent = booted.agent;
@@ -264,7 +265,8 @@ fn boot(platform: &Platform, lease: &mut Lease) -> Result<()> {
                 host: golden.host.clone(),
                 tart: golden.tart.clone(),
             };
-            lease.ssh.address = remote::tart_boot(golden, &platform.name, &lease.id)?.to_string();
+            lease.ssh.address =
+                remote::tart_boot(golden, &platform.name, &lease.id, platform.size())?.to_string();
             lease.ssh.port = 22;
             Ok(())
         },

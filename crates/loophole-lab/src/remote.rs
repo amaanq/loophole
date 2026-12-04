@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, bail};
 
 use crate::guest::quoted;
-use crate::store::{QemuGolden, TartGolden};
+use crate::store::{QemuGolden, Size, TartGolden};
 
 /// Runs a bash script on `host` and returns its stdout. The script goes over stdin, since a
 /// host's login shell may not be POSIX.
@@ -94,8 +94,18 @@ pub struct Booted {
 
 /// Boots clone `id` of the golden VM in its own directory, with QEMU and loophole-agent as user
 /// units, and returns the host ports of its sshd and agent.
-pub fn qemu_boot(golden: &QemuGolden, id: &str) -> Result<Booted> {
+pub fn qemu_boot(golden: &QemuGolden, id: &str, size: Size) -> Result<Booted> {
     let unit = unit(id);
+    let mut env = String::new();
+
+    if let Some(gib) = size.memory_gib {
+        env += &format!(" -E LAB_MEM={gib}");
+    }
+
+    if let Some(cpus) = size.cpus {
+        env += &format!(" -E LAB_CPUS={cpus}");
+    }
+
     let out = script(
         &golden.host,
         &format!(
@@ -113,7 +123,7 @@ port() {{
 }}
 S=$(port)
 A=$(port)
-systemd-run --user --quiet --collect --unit={unit} --working-directory=\"$G\" -E LAB_DIR=\"$L\" -E LAB_SSH=$S {start}
+systemd-run --user --quiet --collect --unit={unit} --working-directory=\"$G\" -E LAB_DIR=\"$L\" -E LAB_SSH=$S{env} {start}
 systemd-run --user --quiet --collect --unit={unit}-agent -p Restart=always -p RestartSec=1 -p StartLimitIntervalSec=0 -E LAB_DIR=\"$L\" -E LAB_AGENT=$A {agent}
 echo \"$S $A\"",
             dir = path(&golden.dir),
@@ -179,13 +189,23 @@ echo {name}"
 }
 
 /// Boots clone `id` of the golden VM, bridged so this host reaches it, and returns its address.
-pub fn tart_boot(golden: &TartGolden, platform: &str, id: &str) -> Result<Ipv4Addr> {
+pub fn tart_boot(golden: &TartGolden, platform: &str, id: &str, size: Size) -> Result<Ipv4Addr> {
     let (tart, name) = (path(&golden.tart), golden_name(platform));
+    let mut set = String::new();
+
+    if let Some(gib) = size.memory_gib {
+        set += &format!(" --memory {}", gib * 1024);
+    }
+
+    if let Some(cpus) = size.cpus {
+        set += &format!(" --cpu {cpus}");
+    }
+
     let out = script(
         &golden.host,
         &format!(
             "{tart} clone {name} {id}
-{tart} set {id} --random-mac
+{tart} set {id} --random-mac{set}
 mkdir -p {LEASES}
 nohup {tart} run --no-graphics --net-bridged={bridge} {id} </dev/null >{LEASES}/{id}.log 2>&1 &
 sed -n 's/.*\"macAddress\" *: *\"\\([^\"]*\\)\".*/\\1/p' ~/.tart/vms/{id}/config.json
