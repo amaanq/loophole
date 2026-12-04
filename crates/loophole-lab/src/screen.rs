@@ -1,11 +1,12 @@
-//! The guest's screen through QEMU's D-Bus display, and its keyboard and tablet through QMP.
+//! The guest's screen and input, through QEMU's D-Bus display for a local VM and through
+//! loophole-agent for one on another host.
 
-use std::ffi::c_void;
+use std::ffi::{CStr, c_char, c_void};
 use std::fs::File;
 use std::io::BufWriter;
 use std::os::fd::AsRawFd as _;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use async_io::Timer;
@@ -13,13 +14,19 @@ use futures_lite::future;
 use glow::HasContext as _;
 use khronos_egl as egl;
 use loophole_display::dmabuf::Dmabuf;
+use loophole_display::input::Input;
 use loophole_display::listener::Event;
+use loophole_display::proxies::button;
 use loophole_display::{Display, Source};
 use loophole_vm::RunPaths;
-use loophole_vm::qmp::{self, Command, InputEvent, InputKey, Qmp};
+use loophole_vm::qmp;
+
+use crate::guest;
+use crate::store::{Lease, Place};
 
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
-const EGL_PLATFORM_SURFACELESS_MESA: egl::Enum = 0x31DD;
+const EGL_PLATFORM_DEVICE_EXT: egl::Enum = 0x313F;
+const EGL_DRM_RENDER_NODE_FILE_EXT: i32 = 0x3377;
 const EGL_LINUX_DMA_BUF_EXT: u32 = 0x3270;
 const EGL_LINUX_DRM_FOURCC_EXT: i32 = 0x3271;
 const PLANE_FD: [i32; 4] = [0x3272, 0x3275, 0x3278, 0x3440];
@@ -37,6 +44,8 @@ type CreateImage = unsafe extern "system" fn(
 ) -> *mut c_void;
 type DestroyImage = unsafe extern "system" fn(*mut c_void, *mut c_void) -> u32;
 type ImageTargetTexture = unsafe extern "system" fn(u32, *mut c_void);
+type QueryDevices = unsafe extern "system" fn(i32, *mut *mut c_void, *mut i32) -> u32;
+type QueryDeviceString = unsafe extern "system" fn(*mut c_void, i32) -> *const c_char;
 
 pub struct Picture {
     pub width: u32,
@@ -44,27 +53,63 @@ pub struct Picture {
     pub rgba: Vec<u8>,
 }
 
-async fn attach(id: &str) -> Result<(Display, async_channel::Receiver<Event>)> {
-    let stream = qmp::attach_display(&RunPaths::new(id).qmp())?;
-    Display::connect(stream).await
+async fn attach(lease: &Lease) -> Result<(Display, async_channel::Receiver<Event>)> {
+    match &lease.place {
+        Place::Local => {
+            let stream = qmp::attach_display(&RunPaths::new(&lease.id).qmp())?;
+            Display::connect(stream).await
+        },
+        Place::Qemu { host, agent, .. } => Display::connect_agent(host, &[], *agent, false),
+        Place::Tart { .. } => Display::connect_agent(
+            &guest::target(lease),
+            &guest::options(lease, "-p"),
+            loophole_wire::PORT,
+            false,
+        ),
+    }
 }
 
-/// Asks the guest's display driver to switch the desktop to `width` by `height`.
-pub fn resize(id: &str, width: u32, height: u32) -> Result<()> {
-    async_io::block_on(async {
-        let (display, _events) = attach(id).await?;
-        display.resize(width, height).await
-    })
+/// Asks the guest to switch its desktop to `width` by `height`, then returns the size it shows,
+/// retrying while a remote guest's agent starts.
+pub fn settle(lease: &Lease, width: u32, height: u32, timeout: Duration) -> Result<(u32, u32)> {
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        let resized = async_io::block_on(async {
+            let (display, _events) = attach(lease).await?;
+            display.resize(width, height).await
+        });
+
+        let shown = resized.and_then(|()| {
+            std::thread::sleep(Duration::from_secs(2));
+            grab(lease).map(|p| (p.width, p.height))
+        });
+
+        match shown {
+            Ok(size) => return Ok(size),
+            Err(e) if Instant::now() > deadline => return Err(e),
+            Err(_) => std::thread::sleep(Duration::from_secs(2)),
+        }
+    }
 }
 
 /// The guest's current picture. On attach QEMU sends its scanouts and then an update, and only
 /// the scanout current at that update holds the desktop, so an earlier one can still be blank.
-pub fn grab(id: &str) -> Result<Picture> {
+/// The agent's first frame on macOS can predate the last few seconds, so its newest frame once
+/// the stream goes quiet stands, or after 3 s of a changing screen.
+pub fn grab(lease: &Lease) -> Result<Picture> {
     let (source, y0_top) = async_io::block_on(async {
-        let (mut display, events) = attach(id).await?;
+        let (mut display, events) = attach(lease).await?;
+        let agent = display.console().is_none();
         let mut wait = Duration::from_secs(5);
+        let mut latest = None;
+        let give_up = Instant::now() + Duration::from_secs(3);
 
         loop {
+            if agent && latest.is_some() && Instant::now() > give_up {
+                return Ok((latest.take().expect("checked above"), false));
+            }
+
             let event = future::or(async { events.recv().await.ok() }, async {
                 Timer::after(wait).await;
                 None
@@ -73,10 +118,10 @@ pub fn grab(id: &str) -> Result<Picture> {
 
             // An idle guest sends no update, so the last scanout stands.
             let Some(event) = event else {
-                let source = display
-                    .source
+                let source = latest
                     .take()
-                    .context("QEMU sent no picture in 5 s")?;
+                    .or_else(|| display.source.take())
+                    .context("the guest sent no picture in 5 s")?;
                 return Ok((source, display.y0_top));
             };
 
@@ -85,6 +130,15 @@ pub fn grab(id: &str) -> Result<Picture> {
 
             if let Some(why) = changed.rejected {
                 bail!("{why}");
+            }
+
+            if agent {
+                if let Some(source) = display.source.take() {
+                    latest = Some(source);
+                    wait = Duration::from_millis(500);
+                }
+
+                continue;
             }
 
             if display.source.is_some() {
@@ -133,6 +187,44 @@ pub fn write_png(picture: &Picture, path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The EGL device for QEMU's render node. QEMU's scanouts carry no modifier, so their tiling is
+/// only known to the GPU that drew them, and on a host with two GPUs Mesa's default may be the
+/// other one.
+fn device(egl: &egl::DynamicInstance<egl::EGL1_5>) -> Result<*mut c_void> {
+    let nodes = loophole_vm::host::render_nodes();
+    let node = loophole_vm::host::gpu(&nodes).context("no amdgpu render node")?;
+    let ext = |name: &str| {
+        egl.get_proc_address(name)
+            .with_context(|| format!("EGL has no {name}"))
+    };
+    let query_devices = unsafe {
+        std::mem::transmute::<extern "system" fn(), QueryDevices>(ext("eglQueryDevicesEXT")?)
+    };
+    let query_string = unsafe {
+        std::mem::transmute::<extern "system" fn(), QueryDeviceString>(ext(
+            "eglQueryDeviceStringEXT",
+        )?)
+    };
+
+    let mut devices = [std::ptr::null_mut(); 16];
+    let mut count = 0;
+
+    if unsafe { query_devices(devices.len() as i32, devices.as_mut_ptr(), &raw mut count) } == 0 {
+        bail!("eglQueryDevicesEXT failed");
+    }
+
+    devices[..count.max(0) as usize]
+        .iter()
+        .copied()
+        .find(|&device| {
+            let file = unsafe { query_string(device, EGL_DRM_RENDER_NODE_FILE_EXT) };
+            !file.is_null()
+                && unsafe { CStr::from_ptr(file) }.to_bytes()
+                    == node.path.as_os_str().as_encoded_bytes()
+        })
+        .with_context(|| format!("EGL has no device for {}", node.path.display()))
+}
+
 /// Copies a GPU scanout into memory. Its tiled layout only makes sense to the GPU, so it is drawn
 /// into a framebuffer and read back.
 fn read_dmabuf(buf: &Dmabuf, y0_top: bool) -> Result<Picture> {
@@ -143,28 +235,15 @@ fn read_dmabuf(buf: &Dmabuf, y0_top: bool) -> Result<Picture> {
     let egl = unsafe { egl::DynamicInstance::<egl::EGL1_5>::load_required() }
         .context("loading libEGL 1.5")?;
     let display = unsafe {
-        egl.get_platform_display(
-            EGL_PLATFORM_SURFACELESS_MESA,
-            egl::DEFAULT_DISPLAY,
-            &[egl::ATTRIB_NONE],
-        )
+        egl.get_platform_display(EGL_PLATFORM_DEVICE_EXT, device(&egl)?, &[egl::ATTRIB_NONE])
     }
-    .context("eglGetPlatformDisplay(surfaceless)")?;
+    .context("eglGetPlatformDisplay(device)")?;
 
     egl.initialize(display).context("eglInitialize")?;
     egl.bind_api(egl::OPENGL_API).context("eglBindAPI")?;
-    let config = egl
-        .choose_first_config(
-            display,
-            &[
-                egl::SURFACE_TYPE,
-                egl::PBUFFER_BIT,
-                egl::RENDERABLE_TYPE,
-                egl::OPENGL_BIT,
-                egl::NONE,
-            ],
-        )?
-        .context("EGL has no OpenGL config")?;
+    // A device display has no configs, and the context needs none since it never draws to a
+    // surface (EGL_KHR_no_config_context).
+    let config = unsafe { egl::Config::from_ptr(std::ptr::null_mut()) };
     let context = egl
         .create_context(display, config, None, &[egl::NONE])
         .context("eglCreateContext")?;
@@ -336,7 +415,7 @@ pub enum Gesture {
     Up(String),
     Text(String),
     Move(u32, u32),
-    Click(u32, u32, &'static str),
+    Click(u32, u32, u32),
     Scroll(i32),
 }
 
@@ -371,9 +450,9 @@ impl std::str::FromStr for Gesture {
             "click" => {
                 let (x, y, button) = point(rest)?;
                 let button = match button.as_deref() {
-                    None | Some("left") => "left",
-                    Some("right") => "right",
-                    Some("middle") => "middle",
+                    None | Some("left") => button::LEFT,
+                    Some("right") => button::RIGHT,
+                    Some("middle") => button::MIDDLE,
                     Some(other) => return Err(format!("no button {other:?}")),
                 };
                 Self::Click(x, y, button)
@@ -387,9 +466,84 @@ impl std::str::FromStr for Gesture {
     }
 }
 
-/// The QEMU qcode and shift state that type `c` on a US layout.
-fn qcode(c: char) -> Option<(&'static str, bool)> {
-    const PLAIN: &str = "abcdefghijklmnopqrstuvwxyz";
+/// The Linux evdev code of a key name. Names are QEMU's qcodes, so `ret`, `meta_l` and `a`.
+fn evdev(name: &str) -> Option<u16> {
+    const LETTERS: [u16; 26] = [
+        30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50, 49, 24, 25, 16, 19, 31, 20, 22, 47, 17,
+        45, 21, 44,
+    ];
+    const NAMED: [(&str, u16); 43] = [
+        ("esc", 1),
+        ("minus", 12),
+        ("equal", 13),
+        ("backspace", 14),
+        ("tab", 15),
+        ("bracket_left", 26),
+        ("bracket_right", 27),
+        ("ret", 28),
+        ("ctrl", 29),
+        ("semicolon", 39),
+        ("apostrophe", 40),
+        ("grave_accent", 41),
+        ("shift", 42),
+        ("backslash", 43),
+        ("comma", 51),
+        ("dot", 52),
+        ("slash", 53),
+        ("shift_r", 54),
+        ("alt", 56),
+        ("spc", 57),
+        ("caps_lock", 58),
+        ("f11", 87),
+        ("f12", 88),
+        ("ctrl_r", 97),
+        ("alt_r", 100),
+        ("home", 102),
+        ("up", 103),
+        ("pgup", 104),
+        ("left", 105),
+        ("right", 106),
+        ("end", 107),
+        ("down", 108),
+        ("pgdn", 109),
+        ("insert", 110),
+        ("delete", 111),
+        ("meta_l", 125),
+        ("meta_r", 126),
+        ("menu", 127),
+        ("0", 11),
+        ("print", 99),
+        ("pause", 119),
+        ("scroll_lock", 70),
+        ("num_lock", 69),
+    ];
+
+    let mut chars = name.chars();
+
+    if let (Some(c), None) = (chars.next(), chars.clone().next()) {
+        if c.is_ascii_lowercase() {
+            return Some(LETTERS[(c as u8 - b'a') as usize]);
+        }
+
+        if let Some(d @ 1..=9) = c.to_digit(10) {
+            return Some(d as u16 + 1);
+        }
+    }
+
+    if let Some(f) = name.strip_prefix('f').and_then(|n| n.parse::<u16>().ok())
+        && (1..=10).contains(&f)
+    {
+        return Some(58 + f);
+    }
+
+    NAMED
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|&(_, code)| code)
+}
+
+/// The key and shift state that type `c` on a US layout.
+fn typed(c: char) -> Option<(&'static str, bool)> {
     const LETTERS: [&str; 26] = [
         "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r",
         "s", "t", "u", "v", "w", "x", "y", "z",
@@ -410,10 +564,8 @@ fn qcode(c: char) -> Option<(&'static str, bool)> {
         ('/', '?', "slash"),
     ];
 
-    if let Some(i) = PLAIN
-        .find(c.to_ascii_lowercase())
-        .filter(|_| c.is_ascii_alphabetic())
-    {
+    if c.is_ascii_alphabetic() {
+        let i = (c.to_ascii_lowercase() as u8 - b'a') as usize;
         return Some((LETTERS[i], c.is_ascii_uppercase()));
     }
 
@@ -437,93 +589,86 @@ fn qcode(c: char) -> Option<(&'static str, bool)> {
     })
 }
 
-fn key(name: &str, down: bool) -> InputEvent {
-    InputEvent::Key {
-        down,
-        key: InputKey::Qcode(name.to_owned()),
-    }
+fn key(name: &str, down: bool) -> Result<Input> {
+    let code = evdev(name).with_context(|| format!("no key named {name:?}"))?;
+    Ok(Input::Key(code.into(), down))
 }
 
-/// Sends `gestures` in order. Each one is its own QMP command, a few milliseconds apart, since
-/// the guest's PS/2 keyboard buffer drops keys that arrive in one burst.
-pub fn input(id: &str, screen: (u32, u32), gestures: &[Gesture]) -> Result<()> {
-    let mut qmp = Qmp::connect(&RunPaths::new(id).qmp())?;
-    let mut send = |events: Vec<InputEvent>| -> Result<()> {
-        qmp.run(&Command::InputSendEvent { events })?;
-        std::thread::sleep(Duration::from_millis(8));
-        Ok(())
-    };
-    let scale = |value: u32, side: u32| {
-        value.min(side.saturating_sub(1)) * 0x7fff / side.max(2).saturating_sub(1)
-    };
-    let at = |x: u32, y: u32| {
-        vec![
-            InputEvent::Abs {
-                axis: "x",
-                value: scale(x, screen.0),
-            },
-            InputEvent::Abs {
-                axis: "y",
-                value: scale(y, screen.1),
-            },
-        ]
-    };
+/// The inputs of `gestures`, in order.
+fn inputs(gestures: &[Gesture]) -> Result<Vec<Input>> {
+    let mut out = Vec::new();
 
     for gesture in gestures {
         match gesture {
-            Gesture::Key(name) => {
-                send(vec![key(name, true)])?;
-                send(vec![key(name, false)])?;
-            },
-            Gesture::Down(name) => send(vec![key(name, true)])?,
-            Gesture::Up(name) => send(vec![key(name, false)])?,
+            Gesture::Key(name) => out.extend([key(name, true)?, key(name, false)?]),
+            Gesture::Down(name) => out.push(key(name, true)?),
+            Gesture::Up(name) => out.push(key(name, false)?),
             Gesture::Text(text) => {
                 for c in text.chars() {
                     let (name, shift) =
-                        qcode(c).with_context(|| format!("{c:?} has no key on a US layout"))?;
+                        typed(c).with_context(|| format!("{c:?} has no key on a US layout"))?;
 
                     if shift {
-                        send(vec![key("shift", true)])?;
+                        out.push(key("shift", true)?);
                     }
 
-                    send(vec![key(name, true)])?;
-                    send(vec![key(name, false)])?;
+                    out.extend([key(name, true)?, key(name, false)?]);
 
                     if shift {
-                        send(vec![key("shift", false)])?;
+                        out.push(key("shift", false)?);
                     }
                 }
             },
-            Gesture::Move(x, y) => send(at(*x, *y))?,
-            Gesture::Click(x, y, button) => {
-                send(at(*x, *y))?;
-                send(vec![InputEvent::Btn { down: true, button }])?;
-                send(vec![InputEvent::Btn {
-                    down: false,
-                    button,
-                }])?;
-            },
+            Gesture::Move(x, y) => out.push(Input::Abs(*x, *y)),
+            Gesture::Click(x, y, button) => out.extend([
+                Input::Abs(*x, *y),
+                Input::Button(*button, true),
+                Input::Button(*button, false),
+            ]),
             Gesture::Scroll(lines) => {
-                let button = if *lines > 0 { "wheel-down" } else { "wheel-up" };
+                let wheel = if *lines > 0 {
+                    button::WHEEL_DOWN
+                } else {
+                    button::WHEEL_UP
+                };
 
                 for _ in 0..lines.unsigned_abs() {
-                    send(vec![InputEvent::Btn { down: true, button }])?;
-                    send(vec![InputEvent::Btn {
-                        down: false,
-                        button,
-                    }])?;
+                    out.extend([Input::Button(wheel, true), Input::Button(wheel, false)]);
                 }
             },
         }
     }
 
-    Ok(())
+    Ok(out)
 }
 
-/// Forwards a guest TCP port to a free port on the host's 127.0.0.1.
+/// Sends `gestures` in order, a few milliseconds apart, since a guest's PS/2 keyboard buffer
+/// drops keys that arrive in one burst.
+pub fn input(lease: &Lease, gestures: &[Gesture]) -> Result<()> {
+    let inputs = inputs(gestures)?;
+
+    async_io::block_on(async {
+        let (display, _events) = attach(lease).await?;
+        let mut sink = display.sink();
+
+        for input in inputs {
+            sink.send(input).await?;
+            Timer::after(Duration::from_millis(8)).await;
+        }
+
+        // The agent writes from its own thread, so give it the last events before hanging up.
+        if display.console().is_none() {
+            Timer::after(Duration::from_millis(200)).await;
+        }
+
+        Ok(())
+    })
+}
+
+/// Forwards a local VM's guest TCP port to `host` on this host's 127.0.0.1.
 pub fn forward(id: &str, host: u16, guest: u16) -> Result<()> {
-    let mut qmp = Qmp::connect(&RunPaths::new(id).qmp())?;
-    let said: String = qmp.execute(&Command::HumanMonitorCommand {
+    let mut qmp = qmp::Qmp::connect(&RunPaths::new(id).qmp())?;
+    let said: String = qmp.execute(&qmp::Command::HumanMonitorCommand {
         command_line: format!("hostfwd_add net0 tcp:127.0.0.1:{host}-:{guest}"),
     })?;
 
