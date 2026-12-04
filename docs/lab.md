@@ -37,6 +37,13 @@ migratable"), and a software-rendered snapshot would not show how Phoenix behave
 hardware. Each lease boots a copy-on-write overlay of the golden disk, so it costs no disk until it
 writes.
 
+Every lease gets 6 GiB and 4 vCPUs. A Windows guest touches all of its RAM while it boots, so a
+Windows lease holds 6.2 GiB on the host while using about 2.2. A Linux lease on derecho reports
+the pages it frees through a virtio balloon, so a desktop at rest holds about 3.5 GiB. On ovrag
+KSM merges the pages a Windows lease shares with `winarm`, about 3 GiB, while the Linux leases'
+shared memfd RAM cannot be merged. A Windows lease on ovrag stays on the CIX P1's cores 0, 1 and
+6 to 11, since Windows hangs in its boot manager when its vCPUs move between the two core types.
+
 Screenshots and input for derecho's leases go through QEMU's D-Bus display. Leases on ovrag go
 through a loophole-agent the lab starts beside each clone, and macOS leases through the
 loophole-agent already installed in the guest.
@@ -104,6 +111,8 @@ collect = [
   '%LOCALAPPDATA%\DiscordPhoenix\sunbird',
   '%LOCALAPPDATA%\CrashDumps',
 ]
+memory_gib = 6                 # a lease's RAM and vCPUs, if not the golden VM's
+cpus = 4
 
 # a loophole VM on derecho
 [backend]

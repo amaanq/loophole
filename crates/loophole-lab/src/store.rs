@@ -40,7 +40,16 @@ pub struct Platform {
     pub max: usize,
     #[serde(default)]
     pub collect: Vec<String>,
+    memory_gib: Option<u32>,
+    cpus: Option<u32>,
     pub backend: Backend,
+}
+
+/// A lease's RAM and vCPUs, where they differ from the golden VM's.
+#[derive(Clone, Copy, Debug)]
+pub struct Size {
+    pub memory_gib: Option<u32>,
+    pub cpus: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,7 +82,8 @@ pub struct QemuGolden {
     pub vars: String,
     pub qemu_img: String,
     /// Boots a lease from `$LAB_DIR/disk.qcow2` and `$LAB_DIR/vars.fd`, with QMP on
-    /// `$LAB_DIR/qmp.sock` and the guest's ssh on 127.0.0.1:`$LAB_SSH`.
+    /// `$LAB_DIR/qmp.sock`, the guest's ssh on 127.0.0.1:`$LAB_SSH`, and `$LAB_MEM` GiB of RAM
+    /// and `$LAB_CPUS` vCPUs when the platform sets them.
     pub start: String,
     /// Runs loophole-agent on `$LAB_DIR/qmp.sock`, listening on `$LAB_AGENT`.
     pub agent: String,
@@ -105,6 +115,13 @@ impl Platform {
 
         name.clone_into(&mut platform.name);
         Ok(platform)
+    }
+
+    pub const fn size(&self) -> Size {
+        Size {
+            memory_gib: self.memory_gib,
+            cpus: self.cpus,
+        }
     }
 
     /// Lease names start with the platform's initials, so `win-x64` leases are `wx-...`.

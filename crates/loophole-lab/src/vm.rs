@@ -12,6 +12,8 @@ use loophole_vm::config::{self, DiskSource, Forward, Mac, Proto, Resolution, VmC
 use loophole_vm::qmp::{self, Qmp};
 use loophole_vm::{RunPaths, Tools, dirs, run};
 
+use crate::store::{Guest, Size};
+
 pub const SCREEN: Resolution = Resolution {
     width: 1920,
     height: 1080,
@@ -139,7 +141,13 @@ pub fn free_port() -> Result<u16> {
 /// Writes clone `id` of the golden VM: an overlay on its base, copies of its frozen UEFI
 /// variables and TPM, and a definition the lab and loophole's window both read. Returns the
 /// definition and the host port forwarded to the guest's ssh.
-pub fn clone(golden: &VmConfig, tools: &Tools, id: &str) -> Result<(VmConfig, u16)> {
+pub fn clone(
+    golden: &VmConfig,
+    tools: &Tools,
+    id: &str,
+    guest: Guest,
+    size: Size,
+) -> Result<(VmConfig, u16)> {
     let base = base(golden)?;
     let frozen = frozen(golden);
 
@@ -171,6 +179,18 @@ pub fn clone(golden: &VmConfig, tools: &Tools, id: &str) -> Result<(VmConfig, u1
     cfg.usb.clear();
     cfg.sound.enabled = false;
     cfg.display.resolution = Some(SCREEN);
+
+    cfg.memory.free_page_reporting = guest == Guest::Linux;
+
+    if let Some(gib) = size.memory_gib {
+        cfg.memory.size_gib = gib;
+    }
+
+    if let Some(cpus) = size.cpus {
+        cfg.cpu.sockets = 1;
+        cfg.cpu.cores = cpus;
+        cfg.cpu.threads = 1;
+    }
 
     let nic = cfg
         .nics
