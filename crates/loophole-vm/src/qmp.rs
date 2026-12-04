@@ -55,6 +55,34 @@ pub enum Command {
         protocol: &'static str,
         fdname: &'static str,
     },
+    #[serde(rename = "human-monitor-command")]
+    HumanMonitorCommand { command_line: String },
+    #[serde(rename = "input-send-event")]
+    InputSendEvent { events: Vec<InputEvent> },
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "type", content = "data", rename_all = "lowercase")]
+pub enum InputEvent {
+    Key {
+        down: bool,
+        key: InputKey,
+    },
+    Btn {
+        down: bool,
+        button: &'static str,
+    },
+    /// `value` runs from 0 to 0x7fff across the screen.
+    Abs {
+        axis: &'static str,
+        value: u32,
+    },
+}
+
+#[derive(Serialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "type", content = "data", rename_all = "lowercase")]
+pub enum InputKey {
+    Qcode(String),
 }
 
 #[derive(Serialize, Debug, Clone, Copy, PartialEq, Eq)]
