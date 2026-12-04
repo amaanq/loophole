@@ -77,6 +77,7 @@ pub fn parse(table: toml::Table) -> Result<VmConfig> {
         memory: Memory {
             size_gib: old.memory_gib,
             hugepages: HugePages::Off,
+            free_page_reporting: false,
         },
         gpu: Gpu {
             window_gib: old.gpu_window_gib,

@@ -72,6 +72,7 @@ mod slot {
     pub const GPU: u32 = 0x04;
     pub const HDA: u32 = 0x05;
     pub const DISKS: u32 = 0x05;
+    pub const BALLOON: u32 = 0x0b;
     pub const NICS: u32 = 0x0b;
     pub const ROOT_PORTS: u32 = 0x10;
 }
@@ -199,6 +200,18 @@ pub fn argv(
     }
 
     a.pair("-object", backend);
+
+    // Hugepages are preallocated and pinned, so there is nothing to hand back.
+    if cfg.memory.free_page_reporting && cfg.memory.hugepages == HugePages::Off {
+        a.pair(
+            "-device",
+            format!(
+                "virtio-balloon-pci,free-page-reporting=on,deflate-on-oom=on,addr={:#x}",
+                slot::BALLOON
+            ),
+        );
+    }
+
     a.pair(
         "-drive",
         option(
