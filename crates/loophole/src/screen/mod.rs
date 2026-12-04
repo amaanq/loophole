@@ -301,6 +301,7 @@ impl Screen {
                     let result = unblock(move || {
                         Display::connect_agent(
                             &remote.ssh_target(),
+                            &[],
                             remote.port,
                             remote.swap_ctrl_cmd,
                         )

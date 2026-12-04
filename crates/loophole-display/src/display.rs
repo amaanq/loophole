@@ -4,11 +4,11 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use async_channel::Receiver;
 
+use crate::agent;
 use crate::dmabuf::{BufferKey, Dmabuf};
 use crate::input::Sink;
 use crate::listener::{self, CursorShape, Event, Frame};
 use crate::proxies::{ConsoleProxy, KeyboardProxy, MouseProxy, VmProxy, console_path};
-use crate::agent;
 
 pub enum Source {
     Dmabuf {
@@ -130,10 +130,11 @@ impl Display {
     /// Blocks until the agent has answered.
     pub fn connect_agent(
         target: &str,
+        options: &[String],
         port: u16,
         swap_ctrl_cmd: bool,
     ) -> Result<(Self, Receiver<Event>)> {
-        let (connection, rx) = agent::connect(target, port, swap_ctrl_cmd)?;
+        let (connection, rx) = agent::connect(target, options, port, swap_ctrl_cmd)?;
         let display = Self {
             name: connection.name.clone(),
             label: target.to_owned(),
