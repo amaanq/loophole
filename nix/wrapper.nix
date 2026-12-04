@@ -57,8 +57,10 @@ stdenvNoCC.mkDerivation {
 
   installPhase = ''
     runHook preInstall
-    makeBinaryWrapper ${lib.getExe loophole-unwrapped} $out/bin/loophole \
-      ${lib.concatStringsSep " " wrapperArgs}
+    for bin in loophole loophole-lab; do
+      makeBinaryWrapper ${loophole-unwrapped}/bin/$bin $out/bin/$bin \
+        ${lib.concatStringsSep " " wrapperArgs}
+    done
     runHook postInstall
   '';
 

@@ -2686,6 +2686,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "loophole-lab"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "clap",
+ "futures-lite",
+ "glow",
+ "khronos-egl",
+ "loophole-display",
+ "loophole-vm",
+ "png",
+ "rustix 1.1.5",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "loophole-vm"
 version = "0.1.0"
 dependencies = [

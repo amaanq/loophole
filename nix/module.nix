@@ -1,4 +1,9 @@
-{ config, lib, ... }:
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
 
 let
   cfg = config.programs.loophole;
@@ -101,6 +106,8 @@ in
       };
       description = "A huge page pool for VMs set to use huge pages.";
     };
+
+    lab.enable = lib.mkEnableOption "loophole-lab's reaper, which deletes expired leases for each user";
   };
 
   config = lib.mkIf cfg.enable (
@@ -157,6 +164,18 @@ in
         }) cfg.users;
         systemd.services."user@".serviceConfig.LimitMEMLOCK = "infinity";
         systemd.user.settings.Manager.DefaultLimitMEMLOCK = "infinity";
+      })
+
+      (lib.mkIf cfg.lab.enable {
+        systemd.user.services.loophole-lab = {
+          description = "loophole-lab, deleting expired leases";
+          wantedBy = [ "default.target" ];
+          path = [ pkgs.openssh ];
+          serviceConfig = {
+            ExecStart = "${lib.getExe' cfg.package "loophole-lab"} serve";
+            Restart = "on-failure";
+          };
+        };
       })
 
       (lib.mkIf (cfg.hugepages != null) {
