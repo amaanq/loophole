@@ -1,7 +1,7 @@
 //! Golden images and clones on other hosts, driven over ssh: QEMU VMs that a script starts, and
 //! Tart VMs on a Mac.
 
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -181,15 +181,109 @@ pub fn tart_freeze(golden: &TartGolden, platform: &str) -> Result<String> {
         &format!(
             "if pgrep -qf \"tart run .*[ ]{vm}\\$\"; then echo \"{vm} is running, shut it down first\" >&2; exit 1; fi
 {tart} delete {name} 2>/dev/null || true
-{tart} clone {vm} {name}
-echo {name}"
+{tart} clone {vm} {name}"
         ),
-    )
-    .map(|out| out.trim().to_owned())
+    )?;
+
+    for mirror in &golden.mirrors {
+        script(
+            mirror,
+            &format!("{tart} delete {name} 2>/dev/null || true\nmkdir -p ~/.tart/vms"),
+        )?;
+    }
+
+    tart_mirror(golden, &name)?;
+    Ok(name)
+}
+
+/// Streams `name` from the golden's host to every mirror at once, so the golden's host sends its
+/// tens of GB once. tar keeps the disk image's holes on both ends.
+fn tart_mirror(golden: &TartGolden, name: &str) -> Result<()> {
+    if golden.mirrors.is_empty() {
+        return Ok(());
+    }
+
+    let ssh = |host: &str, command: String| {
+        let mut command_line = Command::new("ssh");
+        command_line.args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            host,
+            &command,
+        ]);
+        command_line
+    };
+
+    let mut source = ssh(&golden.host, format!("tar -C .tart/vms -cf - {name}"))
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("running ssh")?;
+    let mut sinks = golden
+        .mirrors
+        .iter()
+        .map(|mirror| {
+            ssh(mirror, "tar -C .tart/vms -xSf -".to_owned())
+                .stdin(Stdio::piped())
+                .spawn()
+                .map(|child| (mirror, child))
+                .context("running ssh")
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut stream = source.stdout.take().context("ssh stdout")?;
+    let mut buffer = vec![0; 1 << 20];
+
+    loop {
+        let read = stream.read(&mut buffer)?;
+
+        if read == 0 {
+            break;
+        }
+
+        for (mirror, sink) in &mut sinks {
+            sink.stdin
+                .as_mut()
+                .context("ssh stdin")?
+                .write_all(&buffer[..read])
+                .with_context(|| format!("copying {name} to {mirror}"))?;
+        }
+    }
+
+    if !source.wait()?.success() {
+        bail!("{}: tar of {name} failed", golden.host);
+    }
+
+    for (mirror, mut sink) in sinks {
+        drop(sink.stdin.take());
+
+        if !sink.wait()?.success() {
+            bail!("{mirror}: unpacking {name} failed");
+        }
+    }
+
+    Ok(())
+}
+
+/// Apple's macOS license lets a Mac run two macOS VMs at once, and Virtualization.framework
+/// refuses a third.
+pub const MACOS_VMS: usize = 2;
+
+/// The Tart VMs running on `host`, leases or not.
+pub fn tart_running(host: &str) -> Result<Vec<String>> {
+    let out = script(host, "pgrep -lf 'tart run ' | awk '{print $NF}' || true")?;
+    Ok(out.lines().map(str::to_owned).collect())
 }
 
 /// Boots clone `id` of the golden VM, bridged so this host reaches it, and returns its address.
-pub fn tart_boot(golden: &TartGolden, platform: &str, id: &str, size: Size) -> Result<Ipv4Addr> {
+pub fn tart_boot(
+    golden: &TartGolden,
+    host: &str,
+    platform: &str,
+    id: &str,
+    size: Size,
+) -> Result<Ipv4Addr> {
     let (tart, name) = (path(&golden.tart), golden_name(platform));
     let mut set = String::new();
 
@@ -202,7 +296,7 @@ pub fn tart_boot(golden: &TartGolden, platform: &str, id: &str, size: Size) -> R
     }
 
     let out = script(
-        &golden.host,
+        host,
         &format!(
             "{tart} clone {name} {id}
 {tart} set {id} --random-mac{set}
@@ -214,15 +308,15 @@ ipconfig getifaddr {bridge}",
         ),
     )?;
 
-    let (mac, host) = match out.split_whitespace().collect::<Vec<_>>().as_slice() {
-        [mac, host] => (mac.to_ascii_lowercase(), host.parse::<Ipv4Addr>()?),
-        _ => bail!("{}: booting {id} printed {out:?}", golden.host),
+    let (mac, address) = match out.split_whitespace().collect::<Vec<_>>().as_slice() {
+        [mac, address] => (mac.to_ascii_lowercase(), address.parse::<Ipv4Addr>()?),
+        _ => bail!("{host}: booting {id} printed {out:?}"),
     };
 
-    neighbor(&mac, host, Duration::from_secs(180), &|| {
-        tart_alive(&golden.host, id).unwrap_or(true)
+    neighbor(&mac, address, Duration::from_secs(180), &|| {
+        tart_alive(host, id).unwrap_or(true)
     })
-    .with_context(|| format!("finding {id} ({mac}) on {host}'s network"))
+    .with_context(|| format!("finding {id} ({mac}) on {address}'s network"))
 }
 
 /// The address of `mac` on the /24 around `near`. The Mac's own ARP table reads as empty over

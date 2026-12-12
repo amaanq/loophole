@@ -21,7 +21,7 @@ and test scripts drive everything else through `exec`, `put` and `get`.
 | `linux-x64` | Fedora KDE | derecho | loophole VM clone, AMD GPU through native context | 17 s | 1920x1080 |
 | `win-arm64` | Windows 11 | ovrag | QEMU clone, VirtIO GPU display driver | 43 s | 1920x1080 |
 | `linux-arm64` | Fedora KDE | ovrag | QEMU clone, Mali GPU through venus | 31 s | 1920x1080 |
-| `macos` | macOS 26 | hraun | Tart clone, bridged to the LAN | 66 s | 1600x1000 |
+| `macos` | macOS 26 | hraun, pingo, uvala, yardang | Tart clone, bridged to the LAN | 66 s | 1600x1000 |
 
 Each platform allows 1 lease at a time. Every clone of one golden image signs in as the same
 account, so the limit rises only once two clones of one token are shown to work together, or once a
@@ -137,7 +137,12 @@ host = "hraun"
 vm = "discord"
 tart = "/Users/amaanq/tart/tart-bin/bin/tart"
 bridge = "en0"
+mirrors = ["pingo", "uvala", "yardang"] # Macs holding a copy of the golden, same tart and bridge
 ```
+
+A Mac runs at most two macOS VMs, Apple's license limit, which Virtualization.framework enforces.
+A macOS lease boots on the Tart host or mirror running the fewest VMs, counting the golden VM and
+anything else Tart runs there, and fails when every Mac runs two.
 
 `loophole-lab golden PLATFORM` freezes the golden VM's current disk, and refuses while the VM runs
 or a lease is out.
@@ -147,7 +152,7 @@ or a lease is out.
   with the base, so a clone unseals the same TPM as the install it boots.
 - A QEMU VM's disk becomes a read-only `golden.qcow2` beside it in the same way, with its UEFI
   variables copied to `golden.vars`.
-- A Tart VM is cloned to `lab-PLATFORM`.
+- A Tart VM is cloned to `lab-PLATFORM`, which is then streamed to every mirror.
 
 Refreezing commits the VM's overlay into the base, or clones the Tart VM again.
 

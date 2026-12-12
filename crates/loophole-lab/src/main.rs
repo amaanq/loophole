@@ -18,7 +18,7 @@ use loophole_vm::{Tools, config, run};
 use serde::Serialize;
 
 use crate::screen::Gesture;
-use crate::store::{Backend, Lease, Lock, Place, Platform, Screen, Store, Target};
+use crate::store::{Backend, Lease, Lock, Place, Platform, Screen, Store, Target, TartGolden};
 
 #[derive(Parser)]
 #[command(
@@ -261,16 +261,50 @@ fn boot(platform: &Platform, lease: &mut Lease) -> Result<()> {
             Ok(())
         },
         Backend::Tart(golden) => {
-            lease.place = Place::Tart {
-                host: golden.host.clone(),
-                tart: golden.tart.clone(),
+            let Place::Tart { host, .. } = &lease.place else {
+                bail!("{} has no Mac picked", lease.id);
             };
             lease.ssh.address =
-                remote::tart_boot(golden, &platform.name, &lease.id, platform.size())?.to_string();
+                remote::tart_boot(golden, host, &platform.name, &lease.id, platform.size())?
+                    .to_string();
             lease.ssh.port = 22;
             Ok(())
         },
     }
+}
+
+/// The Mac with the most free macOS VM slots. Its VMs count whether they run yet or are leases
+/// still booting.
+fn tart_host<'a>(golden: &'a TartGolden, leases: &[Lease]) -> Result<&'a str> {
+    let mut best: Option<(&str, usize)> = None;
+
+    for host in golden.hosts() {
+        let mut vms = match remote::tart_running(host) {
+            Ok(vms) => vms,
+            Err(e) => {
+                eprintln!("skipping {host}: {e:#}");
+                continue;
+            },
+        };
+
+        vms.extend(leases.iter().filter_map(|l| match &l.place {
+            Place::Tart { host: on, .. } if on == host => Some(l.id.clone()),
+            _ => None,
+        }));
+        vms.sort_unstable();
+        vms.dedup();
+
+        if vms.len() < remote::MACOS_VMS && best.is_none_or(|(_, used)| vms.len() < used) {
+            best = Some((host, vms.len()));
+        }
+    }
+
+    best.map(|(host, _)| host).with_context(|| {
+        format!(
+            "every Mac already runs {} macOS VMs, Apple's limit",
+            remote::MACOS_VMS
+        )
+    })
 }
 
 fn lease(store: &Store, platform: &str, ttl: Option<Duration>) -> Result<String> {
@@ -283,9 +317,9 @@ fn lease(store: &Store, platform: &str, ttl: Option<Duration>) -> Result<String>
 
     let mut lease = {
         let lock = store.lock()?;
-        let live = store
-            .all(&lock)?
-            .into_iter()
+        let leases = store.all(&lock)?;
+        let live = leases
+            .iter()
             .filter(|l| l.platform == platform.name)
             .count();
 
@@ -297,6 +331,15 @@ fn lease(store: &Store, platform: &str, ttl: Option<Duration>) -> Result<String>
             );
         }
 
+        // Picked under the lock, so two leases booting at once count each other.
+        let place = match &platform.backend {
+            Backend::Tart(golden) => Place::Tart {
+                host: tart_host(golden, &leases)?.to_owned(),
+                tart: golden.tart.clone(),
+            },
+            Backend::Loophole { .. } | Backend::Qemu(_) => Place::Local,
+        };
+
         let mut tag = [0_u8; 2];
         rustix::rand::getrandom(&mut tag, rustix::rand::GetRandomFlags::empty())?;
         let now = store::now();
@@ -305,7 +348,7 @@ fn lease(store: &Store, platform: &str, ttl: Option<Duration>) -> Result<String>
             id: format!("{}-{:04x}", platform.prefix(), u16::from_le_bytes(tag)),
             platform: platform.name.clone(),
             guest: platform.guest,
-            place: Place::Local,
+            place,
             user: platform.user.clone(),
             identity: platform.identity.clone(),
             ssh: Target {

@@ -98,6 +98,16 @@ pub struct TartGolden {
     pub tart: String,
     /// The host interface clones bridge to, so their sshd and agent are reachable from here.
     pub bridge: String,
+    /// Other Macs on the same LAN that hold a copy of the golden and run leases too, each with
+    /// `tart` and `bridge` at the same paths.
+    #[serde(default)]
+    pub mirrors: Vec<String>,
+}
+
+impl TartGolden {
+    pub fn hosts(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.host.as_str()).chain(self.mirrors.iter().map(String::as_str))
+    }
 }
 
 impl Platform {
